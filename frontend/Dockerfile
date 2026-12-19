@@ -2,11 +2,12 @@
 FROM node:24-bookworm-slim AS development
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
-RUN npm ci --ignore-scripts
+RUN npm ci --ignore-scripts \
+    && sha256sum package.json package-lock.json .npmrc > node_modules/.docker-dependencies
 COPY . .
 RUN npm run prepare
 EXPOSE 5173
-CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+CMD ["sh", "/app/docker-dev.sh"]
 
 FROM development AS builder
 RUN BUILD_TARGET=node npm run build

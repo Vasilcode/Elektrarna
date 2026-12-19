@@ -11,10 +11,32 @@ compose() {
   docker compose --env-file backend/.env "$@"
 }
 
+start() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo 'Ukaza docker ni mogoče najti.' >&2
+    return 1
+  fi
+
+  docker version --format '{{.Server.Version}}' >/dev/null 2>&1 &
+  engine_check=$!
+  seconds=0
+  while kill -0 "$engine_check" 2>/dev/null && [ "$seconds" -lt 8 ]; do
+    sleep 1
+    seconds=$((seconds + 1))
+  done
+  kill "$engine_check" 2>/dev/null || :
+  if ! wait "$engine_check" 2>/dev/null; then
+    echo 'Docker Engine se ne odziva. Preveri Docker Desktop in povezavo z diskom, na katerem so Dockerjevi podatki.' >&2
+    return 1
+  fi
+
+  compose up -d --build --wait --wait-timeout 300 "$@"
+}
+
 case "${1:-help}" in
-  be|backend) compose up -d --build --wait --wait-timeout 300 backend ;;
-  fe|frontend) compose up -d --build --wait --wait-timeout 300 frontend ;;
-  up) compose up -d --build --wait --wait-timeout 300 ;;
+  be|backend) start backend ;;
+  fe|frontend) start frontend ;;
+  up) start ;;
   stop) compose stop ;;
   status) compose ps ;;
   logs) compose logs --tail 100 -f "${2:-backend}" ;;

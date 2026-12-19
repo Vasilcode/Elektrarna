@@ -1,0 +1,100 @@
+name: elektrarna-prod
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:?Set APP_DOMAIN in .env.production}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - web
+    depends_on:
+      frontend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      target: runtime
+    restart: unless-stopped
+    environment:
+      ORIGIN: "https://${APP_DOMAIN:?Set APP_DOMAIN in .env.production}"
+      BACKEND_URL: "http://backend:3000"
+      API_HMAC_KEY: "${API_HMAC_KEY:?Set API_HMAC_KEY in .env.production}"
+      ADDRESS_HEADER: x-forwarded-for
+      XFF_DEPTH: "1"
+    networks:
+      - web
+      - default
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/api/health',{headers:{'x-forwarded-for':'127.0.0.1'}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build:
+      context: ./backend
+      target: runtime
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: "mysql://elektrarna:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.production}@mysql:3306/elektrarna"
+      API_HMAC_KEY: "${API_HMAC_KEY:?Set API_HMAC_KEY in .env.production}"
+      AUTH_SECRET: "${AUTH_SECRET:?Set AUTH_SECRET in .env.production}"
+      AUTH_BASE_URL: "https://${APP_DOMAIN:?Set APP_DOMAIN in .env.production}"
+      AUTH_TRUSTED_ORIGINS: "https://${APP_DOMAIN:?Set APP_DOMAIN in .env.production}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      MOJ_ELEKTRO_ENCRYPTION_KEY: "${MOJ_ELEKTRO_ENCRYPTION_KEY:-}"
+      DEMO_METERS_ENABLED: "false"
+      REDIS_URL: "redis://redis:6379"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: elektrarna
+      MYSQL_USER: elektrarna
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.production}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env.production}"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -Nse 'SELECT 1' > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+
+networks:
+  web:
+
+volumes:
+  mysql_data:
+  caddy_data:
+  caddy_config:

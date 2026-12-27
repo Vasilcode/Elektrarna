@@ -1,7 +1,7 @@
 <script lang="ts">
  import DetailDialog from '#lib/components/ui/detail-dialog.svelte';
  import ReportDialog from '#lib/components/dashboard/report-dialog.svelte';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
  import { page } from '$app/state';
  import { goto, invalidateAll } from '$app/navigation';
  import { enhance, type SubmitFunction } from '$app/forms';
@@ -98,7 +98,7 @@
  let qualityOpen=$state(false);
 
 	const connectionModule = () => import('#lib/components/dashboard/backend-connection.svelte');
-	import { getDailyMeasurements, getMeterAvailability, getMeters } from '#lib/api/client.js';
+	import { calendarDate, getDailyMeasurements, getMeterAvailability, getMeters } from '#lib/api/client.js';
 	import { intervalLabel, dailyIntervalLabel, metricLabel, dailyReadingStates, dailySourceCsv, localTime } from '#lib/charts/daily.js';
 	import type { DailyMeasurements, MeasurementSeries, Meter, MeterAvailability } from '#lib/types/energy.js';
 
@@ -108,6 +108,7 @@
 	let meterId = $state('');
  let selectedMeter = $derived(meters.find((meter) => String(meter.id) === meterId));
 	let date = $state('');
+	let linkedDay: { meterId: number; date: string } | undefined;
 	let availability = $state.raw<MeterAvailability | null>(null);
 	let availabilityError = $state('');
 	let availabilityLoading = $state(false);
@@ -126,10 +127,16 @@
 	let current = $derived(dataset?.meter.id === Number(meterId) && dataset.date === date ? dataset : null);
 	let series = $derived(current?.series.find((item) => item.readingType === readingType));
 	let seriesColor = $derived(series?.direction==='export'?'var(--data-export)':series?.quantity==='power'?'var(--data-average)':'var(--data-import)');
- let readingOptions=$derived(current?.series.filter(s=>pro||s.quantity==='energy').toSorted((a,b)=>Number(a.quantity==='power')-Number(b.quantity==='power'))??[]);
+ let readingOptions=$derived.by(() => {
+  const all = current?.series ?? [];
+  const hasEnergy = all.some(item => item.quantity === 'energy' && item.measurements.length);
+  const hasPower = all.some(item => item.quantity === 'power' && item.measurements.length);
+  return all.filter(item => pro || item.quantity === (!hasEnergy && hasPower ? 'power' : 'energy'))
+   .toSorted((a,b)=>Number(a.quantity==='power')-Number(b.quantity==='power'));
+ });
  $effect(() => {
   if (!pro && readingOptions.length && !readingOptions.some(item => item.readingType === readingType)) {
-   readingType = importSeries?.readingType ?? readingOptions[0].readingType;
+   readingType = (readingOptions.find(item => item.quantity === 'energy' && item.direction === 'import') ?? readingOptions[0]).readingType;
   }
  });
  function chooseReading(value:string){if(value==='combined'&&importSeries){readingType=importSeries.readingType;together=true;}else{readingType=value;together=false;}showAll=false;}
@@ -142,6 +149,8 @@
 	let exportSeries = $derived(current?.series.find(s=>s.quantity==='energy'&&s.direction==='export'));
 	let energyTogether = $derived(together && series?.quantity==='energy' && series.direction==='import' && exportSeries!==undefined);
 	let importAnalysis = $derived(current?.series.find(s => s.quantity === 'energy' && s.direction === 'import')?.analysis);
+	let peakAnalysis = $derived(importAnalysis?.available.intervalCount ? importAnalysis
+		: current?.series.find(item => item.quantity === 'power' && item.direction === 'import')?.analysis);
 	let exportAnalysis = $derived(current?.series.find(s => s.quantity === 'energy' && s.direction === 'export')?.analysis);
  let dailyCoverage = $derived(energyStatus(importAnalysis,exportAnalysis));
 	let balance = $derived(current?.energyBalance);
@@ -191,13 +200,34 @@
  });
 
 	$effect(() => {
+		const requestedMeter = page.url.searchParams.get('meter');
+		const requestedDate = page.url.searchParams.get('date');
+		const meter = meters.find(item => String(item.id) === requestedMeter);
+		if (!meter || !calendarDate(requestedDate)) {
+			linkedDay = undefined;
+			return;
+		}
+		const bounds = untrack(() => availability);
+		if (bounds?.meter.id === meter.id && bounds.firstDate && bounds.lastDate) {
+			date = requestedDate >= bounds.firstDate && requestedDate <= bounds.lastDate
+				? requestedDate : bounds.lastDate;
+		} else {
+			linkedDay = { meterId: meter.id, date: requestedDate };
+		}
+		meterId = String(meter.id);
+	});
+
+	$effect(() => {
 		const id=Number(meterId);void availabilityRetry;
 		const controller=new AbortController();availability=null;availabilityError='';availabilityLoading=Boolean(id);
 		if(!id)return;
 		void getMeterAvailability(id,fetch,controller.signal).then(result=>{
 			if(controller.signal.aborted)return;
 			availability=result;
+			const requestedDate = linkedDay?.meterId === id ? linkedDay.date : undefined;
+			linkedDay = undefined;
 			if(!result.lastDate)date='';
+			else if (requestedDate && result.firstDate && requestedDate >= result.firstDate && requestedDate <= result.lastDate) date = requestedDate;
 			else if(!date || date<result.firstDate! || date>result.lastDate)date=result.lastDate;
 		}).catch((error:unknown)=>{
 			if(controller.signal.aborted)return;
@@ -264,7 +294,7 @@
 {/snippet}
 
 <a class="skip-link" href="#main">Preskoči na vsebino</a>
-<svelte:window onkeydown={menuKeys} onpointerdown={event=>{if(viewPicker?.open&&event.target instanceof Node&&!viewPicker.contains(event.target))viewPicker.open=false;}}/>
+<svelte:window onkeydown={menuKeys}/>
 <div class="dashboard-shell">
  <aside bind:this={sidebar} class:open={menuOpen} class="sidebar" id="main-navigation" aria-label="Glavni meni" role={mobile&&menuOpen?'dialog':undefined} aria-modal={mobile&&menuOpen?true:undefined} inert={mobile&&!menuOpen}>
   <div class="sidebar-heading"><a href="/" class="brand" aria-label="elektrarna.si – dnevni pregled" onclick={()=>menuOpen=false}><BrandLogo /></a><button class="drawer-close" onclick={closeMenu} aria-label="Zapri meni"><X size={20}/></button></div>
@@ -351,7 +381,7 @@
 			<div class="request-status" aria-live="polite" aria-atomic="true">
 				{#if metersError}<div class="state-message" role="alert"><div><strong>Merilnih mest ni mogoče naložiti</strong><p>{metersError}</p></div><Button variant="outline" size="sm" onclick={() => void loadMeters()}>Poskusi znova</Button></div>
 				{:else if metersLoading}<p class="state-message">Nalagam merilna mesta …</p>
-				{:else if !meters.length}<div class="state-message"><p>Za prikaz meritev dodajte svoje merilno mesto.</p><a class="account-link" href="/profil#dodaj-podatke">Dodaj podatke</a></div>
+				{:else if !meters.length}<div class="state-message"><p>Za prikaz meritev dodajte svoje merilno mesto.</p><a class="account-link" href="/podatki">Dodaj podatke</a></div>
 				{:else if availabilityError}<div class="state-message" role="alert"><div><strong>Podatki o razpoložljivih dneh trenutno niso dosegljivi</strong><p>{availabilityError}</p></div><Button variant="outline" size="sm" onclick={() => availabilityRetry += 1}>Poskusi znova</Button></div>
 				{:else if availabilityLoading}<p class="state-message">Preverjam razpoložljive meritve …</p>
 				{:else if availability && !availability.lastDate}<p class="state-message">Za izbrano merilno mesto še ni podprtih meritev.</p>
@@ -382,10 +412,23 @@
 						{:then { default: MeasurementChart }}
 							<MeasurementChart {measurements} startUtc={current.startUtc} endUtc={current.endUtc} intervalMinutes={current.intervalMinutes} label={series.quantity==='energy'?(series.direction==='export'?'V omrežje':'Iz omrežja'):series.label} unit={series.unit} quantity={series.quantity} color={seriesColor} total={series.analysis?.available.energyKwh} complete={series.analysis?.coverage.status==='complete'} comparison={energyTogether && exportSeries ? {measurements:exportSeries.measurements,label:'V omrežje',total:exportSeries.analysis?.available.energyKwh,complete:exportSeries.analysis?.coverage.status==='complete'} : undefined} />
 						{:catch}<div class="empty-chart" role="alert">Grafa ni mogoče naložiti. Poskusite osvežiti stran ali si oglejte odčitke v tabeli.</div>{/await}
-						<p class="chart-explanation">{#if importAnalysis?.available.peakIntervalEndUtc&&importAnalysis.available.maximumPowerKw!=='0'}{importAnalysis.coverage.status==='complete'?'Največ energije iz omrežja ste prevzeli':'Po razpoložljivih meritvah ste največ energije iz omrežja prevzeli'} v intervalu {dailyIntervalLabel(importAnalysis.available.peakIntervalEndUtc,current.startUtc,current.endUtc,current.intervalMinutes)}.{:else if importAnalysis?.coverage.status==='complete'}Ta dan iz omrežja niste prevzeli energije.{/if}</p>
 					{:else}<div class="empty-chart"><Database size={26} /><strong>Za izbrano vrsto meritve na ta dan ni podatkov.</strong><span>Izberite drug datum, merilno mesto ali vrsto meritve.</span></div>{/if}
 					{#if pro && series}<DetailDialog class="chart-footer" title="Podrobnosti vrste meritve"><code>{series.readingType}</code></DetailDialog>{/if}
 				{:else}<div class="empty-chart"><ChartNoAxesCombined size={28} /><span>{status === 'loading' || metersLoading ? 'Pripravljam dnevni prikaz …' : 'Graf se bo prikazal, ko bodo meritve na voljo.'}</span></div>{/if}
+				{#if ready && current && importAnalysis?.available.maximumPowerKw === '0'}
+					<p class="chart-explanation">
+						{importAnalysis.coverage.status === 'complete'
+							? 'Ta dan iz omrežja niste prevzeli energije.'
+							: 'V uporabnih intervalih ni zabeleženega prevzema iz omrežja.'}
+					</p>
+				{:else if ready && current && peakAnalysis?.available.peakIntervalEndUtc && peakAnalysis.available.maximumPowerKw !== null}
+					<p class="chart-explanation">
+						<strong>Najvišja {current.intervalMinutes}-minutna povprečna moč odjema</strong> je bila
+						{metricLabel(peakAnalysis.available.maximumPowerKw)} kW v intervalu
+						{dailyIntervalLabel(peakAnalysis.available.peakIntervalEndUtc, current.startUtc, current.endUtc, current.intervalMinutes)}.
+						{#if peakAnalysis.coverage.status !== 'complete'}Upoštevane so razpoložljive uporabne meritve.{/if}
+					</p>
+				{/if}
 			</section>
             </div>
             {#if pro&&ready}<section class="power-details" aria-label="Podrobnosti moči odjema"><h2>Moč odjema</h2><dl><div><dt>Povprečna moč v času z uporabnimi meritvami</dt><dd>{metricLabel(importAnalysis?.available.averagePowerKw)} kW</dd></div><div><dt>Najvišja 15-minutna povprečna moč</dt><dd>{metricLabel(importAnalysis?.available.maximumPowerKw)} kW</dd></div><div><dt>Pokritost izbrane serije</dt><dd>{metricLabel(coverage?.usablePercent,2)} %<small>Uporabni intervali: {coverage?.usableIntervals??0} / {coverage?.expectedIntervals??0}</small></dd></div></dl></section>{/if}
@@ -419,8 +462,31 @@
  :global(html){scroll-behavior:smooth;scroll-padding-top:24px}:global(body){margin:0;background:var(--background);color:var(--foreground)}:global(:focus-visible){outline:3px solid var(--text-accent);outline-offset:4px}
  .dashboard-shell{display:flex;min-height:100vh}.dashboard-shell :global(button){min-height:44px}.skip-link{position:fixed;top:-100px;left:20px;z-index:100;padding:12px 20px;background:var(--background);border:2px solid var(--text-accent)}.skip-link:focus{top:12px}
  .sidebar{overflow-y:auto;position:fixed;inset:0 auto 0 0;z-index:30;display:flex;width:240px;flex-direction:column;padding:30px 16px 24px;background:var(--sidebar);color:var(--sidebar-foreground);overscroll-behavior:contain}.sidebar-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.brand{display:block;width:190px;max-width:100%;--logo-ink:var(--brand-white);--logo-accent:var(--brand-lime)}.workspace{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 8px 30px;padding:12px 6px;font-size:17px;font-weight:500;line-height:1.5;color:var(--brand-pale)}.workspace:hover{color:var(--brand-white)}.workspace:focus-visible{outline:2px solid var(--brand-lime);outline-offset:3px}.view-badge{font-size:12px;font-weight:550;letter-spacing:.3px;padding:3px 9px;border:1px solid var(--brand-sage);border-radius:4px;color:var(--brand-pale)}.nav-caption{margin:0 14px 12px;font-size:12px;letter-spacing:1px;color:var(--brand-border)}.sidebar nav{display:grid;gap:6px}.nav-item{display:flex;align-items:center;gap:11px;border-radius:4px;padding:14px;min-height:48px;line-height:1.5;font-size:15px;color:var(--brand-pale)}.nav-item :global(svg){flex-shrink:0}.nav-item:hover{background:color-mix(in srgb,var(--brand-white) 8%,transparent)}.nav-item.active{color:var(--brand-forest);background:var(--brand-pale);font-weight:550}.sidebar-bottom{margin-top:auto;padding-top:32px}.sidebar-help{margin-top:8px;color:var(--brand-pale)}.sidebar-help summary{display:flex;gap:11px;align-items:center;min-height:48px;padding:12px 14px;cursor:pointer;font-size:15px;list-style:none}.sidebar-help summary::-webkit-details-marker{display:none}.sidebar-help summary :global(svg:last-child){margin-left:auto}.sidebar-help>div{display:grid;gap:4px;padding:4px 10px 12px 35px}.sidebar-help a{padding:10px 8px;min-height:44px;font-size:14px;line-height:1.6}.sidebar-help a:hover{background:color-mix(in srgb,var(--brand-white) 8%,transparent)}.sidebar-note{font-size:14px;line-height:1.7;color:var(--brand-border);margin:24px 14px 0}.drawer-close{display:none}.nav-item:focus-visible,.sidebar-help :is(a,summary):focus-visible,.drawer-close:focus-visible{outline:2px solid var(--brand-lime);outline-offset:2px}
- .main-column{margin-left:240px;min-width:0;width:calc(100% - 240px)}.topbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;min-height:76px;padding:14px 44px}.topbar-left{display:flex;align-items:center;gap:12px}.current-location{font-size:14px;font-weight:450;color:var(--muted-foreground)}.menu-trigger{display:none}.account-actions{min-width:0;display:flex;align-items:center;gap:12px;font-size:14px}.account-name{max-width:150px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted-foreground)}.account-link{color:var(--text-accent);font-weight:550;padding:12px 0}.profile-link{display:flex;align-items:center;gap:7px;min-height:44px;padding:8px;color:var(--muted-foreground)}
- .view-picker{position:relative;margin-left:auto;font-size:14px}.view-picker>summary{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer;list-style:none;padding:8px}.view-picker>summary::-webkit-details-marker{display:none}.view-picker>form{position:absolute;right:0;top:100%;z-index:20;width:270px;max-width:calc(100vw - 36px);padding:16px;background:var(--popover);color:var(--popover-foreground);border:1px solid var(--field-border)}.view-picker form p{font-size:14px;color:var(--muted-foreground);margin-bottom:10px}.view-picker button{display:block;text-align:left;width:100%;padding:12px;cursor:pointer}.view-picker button:disabled{background:var(--summary-background);opacity:1}.view-picker strong{display:block;font-size:16px;font-weight:550}.view-picker button span{display:block;margin-top:4px;font-size:14px;color:var(--muted-foreground)}.view-picker form a{display:block;padding:14px 12px;color:var(--text-accent);text-decoration:underline;text-underline-offset:3px}
+ .main-column{margin-left:240px;min-width:0;width:calc(100% - 240px)}.topbar{display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;min-height:76px;padding:14px 44px}.topbar-left{display:flex;align-items:center;min-height:44px;gap:12px}.current-location{font-size:14px;font-weight:450;color:var(--muted-foreground)}.menu-trigger{display:none}.account-actions{min-width:0;min-height:44px;display:flex;align-items:center;gap:12px;font-size:14px}.account-name{max-width:150px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted-foreground)}.account-link{color:var(--text-accent);font-weight:550;padding:12px 0}.profile-link{display:flex;align-items:center;gap:7px;min-height:44px;padding:8px;color:var(--muted-foreground)}
+ .view-picker { margin-left: auto; font-size: 14px; max-width: 100%; }
+ .view-picker > summary { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; list-style: none; padding: 8px; }
+ .view-picker > summary::-webkit-details-marker { display: none; }
+ .view-picker > summary :global(svg) { flex-shrink: 0; }
+ .view-picker[open] > summary :global(svg) { transform: rotate(180deg); }
+ .view-picker > form {
+  display: grid;
+  gap: 4px;
+  width: min(270px, 100%);
+  margin-top: 8px;
+  padding: 12px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+ }
+ .view-picker form p { padding: 4px 8px; color: var(--muted-foreground); }
+ .view-picker button { display: block; text-align: left; width: 100%; padding: 8px; border-radius: 4px; cursor: pointer; }
+ .view-picker button:hover, .view-picker button:disabled { background: var(--summary-background); }
+ .view-picker button:disabled { cursor: default; }
+ .view-picker strong { display: block; font-size: 16px; font-weight: 550; }
+ .view-picker button span { display: block; margin-top: 2px; color: var(--muted-foreground); }
+ .view-picker form a { display: flex; align-items: center; min-height: 44px; padding: 8px; color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+
  main{max-width:1440px;margin:0 auto;padding:32px 44px 0}.page-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:32px}.eyebrow{font-size:14px;color:var(--text-accent);line-height:1.7;margin-bottom:12px}h1{font-size:clamp(30px,3vw,42px);letter-spacing:-1.3px;font-weight:550;line-height:1.2}.page-description{font-size:18px;color:var(--muted-foreground);line-height:1.75;margin-top:14px;overflow-wrap:anywhere}.test-label{font-size:14px;color:var(--muted-foreground);white-space:nowrap;margin-top:6px}
  .selection-panel { margin: 30px 0 24px; min-width: 0; }
  .meter-control { max-width: 460px; margin-bottom: 24px; min-width: 0; }
@@ -472,6 +538,6 @@
  :global(.quality-details-panel){margin:32px 0;min-width:0}.quality-content{padding:8px 0 24px;min-width:0}:global(.diagnostics){margin-bottom:32px;padding-top:18px;font-size:16px;color:var(--muted-foreground)}.pro-hint{margin:32px 0;font-size:16px;line-height:1.8;color:var(--muted-foreground)}.pro-hint a{color:var(--text-accent);text-decoration:underline;text-underline-offset:3px}:global(.source-note){padding:20px 0;color:var(--text-accent)}:global(.source-note)>div{max-width:850px;padding:12px 0}:global(.source-note) p{font-size:16px;line-height:1.8;color:var(--muted-foreground);margin:12px 0}.page-footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:32px 0;font-size:14px;color:var(--muted-foreground)}.menu-backdrop{display:none}
  @media(max-width:1250px){main{padding:28px 28px 0}.topbar{padding-inline:28px}.account-name{display:none}}
  @media(max-width:850px){.sidebar{transform:translateX(-100%);transition:transform 180ms ease;width:280px;max-width:calc(100vw - 24px)}.sidebar.open{transform:translateX(0)}.main-column{width:100%;margin-left:0}.menu-backdrop{display:block;position:fixed;inset:0;z-index:25;background:var(--brand-forest);opacity:.45}.menu-trigger{display:inline-flex;align-items:center;gap:8px;padding:8px 10px;font-size:15px;border:1px solid var(--field-border);border-radius:3px;cursor:pointer}.drawer-close{display:grid;place-items:center;min-width:44px;min-height:44px;border:1px solid var(--brand-sage);border-radius:3px;color:var(--brand-white);cursor:pointer}.sidebar .brand{max-width:170px}.current-location{display:none}}
- @media(max-width:600px){main{padding:24px 18px 0}.topbar{padding:12px 18px;gap:8px 12px}.topbar-left{flex:1}.account-actions{gap:8px}.view-picker{margin-left:0;order:3;flex-basis:100%}.view-picker>summary{width:fit-content;padding-left:0}.view-picker>form{left:0;right:auto}.profile-link{font-size:14px;padding-inline:0}.page-heading{display:block}.test-label{display:block;margin-top:12px}.page-description{font-size:16px}.daily-heading{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}.daily-heading .test-label{margin-top:0}.daily-selection{grid-template-columns:minmax(0,1fr);gap:12px;margin-bottom:16px}.meter-control{max-width:none}.calendar-picker>summary{padding-inline:8px}.calendar-picker>summary :global(svg:first-child){display:none}.data-freshness{display:grid;gap:6px}.panel-heading .subtle-tag{display:none}.reading-tabs{display:none}.mobile-reading-picker{display:grid;gap:8px;font-size:15px;color:var(--muted-foreground);margin-bottom:24px}.mobile-reading-picker select{width:100%;font-weight:400;font-size:16px}.power-details dl>div{flex-wrap:wrap;gap:6px}.power-details dd{text-align:left}.state-message{align-items:flex-start;flex-wrap:wrap}.page-footer{display:grid}}
+ @media(max-width:600px){main{padding:24px 18px 0}.topbar{padding:12px 18px;gap:8px 12px}.topbar-left{flex:1}.account-actions{gap:8px}.view-picker{margin-left:0;order:3;flex-basis:100%}.view-picker>summary{width:fit-content;padding-left:0}.profile-link{font-size:14px;padding-inline:0}.page-heading{display:block}.test-label{display:block;margin-top:12px}.page-description{font-size:16px}.daily-heading{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}.daily-heading .test-label{margin-top:0}.daily-selection{grid-template-columns:minmax(0,1fr);gap:12px;margin-bottom:16px}.meter-control{max-width:none}.calendar-picker>summary{padding-inline:8px}.calendar-picker>summary :global(svg:first-child){display:none}.data-freshness{display:grid;gap:6px}.panel-heading .subtle-tag{display:none}.reading-tabs{display:none}.mobile-reading-picker{display:grid;gap:8px;font-size:15px;color:var(--muted-foreground);margin-bottom:24px}.mobile-reading-picker select{width:100%;font-weight:400;font-size:16px}.power-details dl>div{flex-wrap:wrap;gap:6px}.power-details dd{text-align:left}.state-message{align-items:flex-start;flex-wrap:wrap}.page-footer{display:grid}}
  @media(prefers-reduced-motion:reduce){:global(html){scroll-behavior:auto}.sidebar{transition:none}}
 </style>

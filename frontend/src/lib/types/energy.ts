@@ -199,7 +199,8 @@ export interface ReportSeries {
 export interface ReportSummary {import:ReportSeries;export:ReportSeries;matchedIntervals:number;netImportKwh:string|null;}
 export interface ReportRow {label:string;from:string;to:string;startUtc:string;endUtc:string;calendarPartial:boolean;summary:ReportSummary;}
 export interface ReportEdition {profile:'lite'|'pro';bundleId:string;analysisFrom:string;analysisTo:string;detailDate:string;settings:string[];sections:{title:string;charts:number;tables:number}[];}
-export interface ReportPreparation {from:string;to:string;grouping:'month'|'year';profile:'lite'|'pro';analysisFrom:string;analysisTo:string;detailDate:string;thresholdKw:string;startHour:number;endHour:number;comparisonFrom?:string|null;comparisonTo?:string|null;finance?:FinanceReportInput|null;seasonComparison?:{kind:'spring'|'summer'|'autumn'|'winter';currentYear:number;previousYear:number}|null;}
+export type ReportSectionId = 'quality' | 'night' | 'patterns' | 'insights' | 'heatmap' | 'duration' | 'profile' | 'seasons' | 'comparison' | 'seasonComparison' | 'finance';
+export interface ReportPreparation {from:string;to:string;grouping:'month'|'year';profile:'lite'|'pro';analysisFrom:string;analysisTo:string;detailDate:string;thresholdKw:string;startHour:number;endHour:number;sections?:ReportSectionId[];comparisonFrom?:string|null;comparisonTo?:string|null;finance?:FinanceReportInput|null;seasonComparison?:{kind:'spring'|'summer'|'autumn'|'winter';currentYear:number;previousYear:number}|null;}
 
 export interface EnergyReport {
  edition?:ReportEdition;

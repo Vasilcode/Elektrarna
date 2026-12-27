@@ -1,0 +1,324 @@
+{
+  "uid": "elektrarna-pilot-meter-history",
+  "title": "Primerjava s prejšnjim tednom",
+  "description": "Primerjava meritev na sintetičnem merilnem mestu pilot-1.",
+  "timezone": "Europe/Ljubljana",
+  "time": {
+    "from": "2026-06-17T22:00:00.000Z",
+    "to": "2026-06-18T22:00:00.000Z"
+  },
+  "graphTooltip": 1,
+  "refresh": "",
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 1,
+  "tags": [
+    "pilot",
+    "primerjava"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Je bil odjem ta dan drugačen?",
+      "type": "text",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Izberite en lokalni dan (največ 25 ur). Primerjamo iste četrt ure na isti dan prejšnjega tedna. Ob jesenskem premiku ure vrzeli v primerjavi opozarjajo na dvoumne četrt ure. V tabeli so neokrnjene decimalne vrednosti povprečne moči."
+      }
+    },
+    {
+      "id": 2,
+      "title": "Povprečna moč odjema (kW)",
+      "description": "Primerjava uporablja isto lokalno četrt ure sedem dni prej. Prazno mesto pomeni, da podatek manjka ali ga ne moremo zanesljivo primerjati.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH selected_slots AS (\n  SELECT UNNEST(generate_series(\n    date_bin(INTERVAL '15 minutes', $__timeFrom),\n    CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END,\n    INTERVAL '15 minutes'\n  )) AS interval_end\n), previous_slots AS (\n  SELECT UNNEST(generate_series(\n    date_bin(INTERVAL '15 minutes', $__timeFrom) - INTERVAL '170 hours',\n    CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours'\n      THEN $__timeTo - INTERVAL '166 hours' END,\n    INTERVAL '15 minutes'\n  )) AS interval_end\n), selected_values AS (\n  SELECT s.interval_end - INTERVAL '15 minutes' AS time,\n    to_local_time(tz(s.interval_end - INTERVAL '15 minutes', 'Europe/Ljubljana')) AS local_start,\n    CASE WHEN COUNT(m.time) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_approx END)\n    END AS reading,\n    CASE WHEN COUNT(m.time) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END)\n    END AS exact\n  FROM selected_slots s\n  LEFT JOIN meter_intervals m ON m.time = s.interval_end AND m.meter = 'pilot-1'\n    AND m.series = 'power' AND m.time > $__timeFrom AND m.time <= $__timeTo\n  WHERE s.interval_end > $__timeFrom\n  GROUP BY s.interval_end\n), previous_values AS (\n  SELECT to_local_time(tz(p.interval_end - INTERVAL '15 minutes', 'Europe/Ljubljana')) AS local_start,\n    CASE WHEN COUNT(p.interval_end) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_approx END)\n    END AS reading,\n    CASE WHEN COUNT(p.interval_end) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END)\n    END AS exact\n  FROM previous_slots p\n  LEFT JOIN meter_intervals m ON m.time = p.interval_end AND m.meter = 'pilot-1'\n    AND m.series = 'power'\n    AND m.time >= $__timeFrom - INTERVAL '171 hours'\n    AND m.time <= $__timeTo - INTERVAL '166 hours'\n  GROUP BY 1\n), comparison AS (\n  SELECT s.time, s.reading AS current_reading, s.exact AS current_exact,\n    p.reading AS previous_reading, p.exact AS previous_exact\n  FROM selected_values s\n  LEFT JOIN previous_values p\n    ON p.local_start = s.local_start - INTERVAL '7 days'\n    AND to_local_time(tz(s.time - INTERVAL '1 hour', 'Europe/Ljubljana')) <> s.local_start\n    AND to_local_time(tz(s.time + INTERVAL '1 hour', 'Europe/Ljubljana')) <> s.local_start\n)\nSELECT time, current_reading AS \"Izbrani dan\", previous_reading AS \"Isti dan prejšnjega tedna\" FROM comparison ORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatt",
+          "min": 0,
+          "decimals": 3,
+          "noValue": "Ni primerljive meritve",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisLabel": "kW",
+            "fillOpacity": 15,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Izbrani dan"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Isti dan prejšnjega tedna"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none",
+          "hideZeros": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Energija iz omrežja (kWh)",
+      "description": "Primerjava uporablja isto lokalno četrt ure sedem dni prej. Prazno mesto pomeni, da podatek manjka ali ga ne moremo zanesljivo primerjati.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH selected_slots AS (\n  SELECT UNNEST(generate_series(\n    date_bin(INTERVAL '15 minutes', $__timeFrom),\n    CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END,\n    INTERVAL '15 minutes'\n  )) AS interval_end\n), previous_slots AS (\n  SELECT UNNEST(generate_series(\n    date_bin(INTERVAL '15 minutes', $__timeFrom) - INTERVAL '170 hours',\n    CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours'\n      THEN $__timeTo - INTERVAL '166 hours' END,\n    INTERVAL '15 minutes'\n  )) AS interval_end\n), selected_values AS (\n  SELECT s.interval_end - INTERVAL '15 minutes' AS time,\n    to_local_time(tz(s.interval_end - INTERVAL '15 minutes', 'Europe/Ljubljana')) AS local_start,\n    CASE WHEN COUNT(m.time) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_approx END)\n    END AS reading,\n    CASE WHEN COUNT(m.time) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END)\n    END AS exact\n  FROM selected_slots s\n  LEFT JOIN meter_intervals m ON m.time = s.interval_end AND m.meter = 'pilot-1'\n    AND m.series = 'import' AND m.time > $__timeFrom AND m.time <= $__timeTo\n  WHERE s.interval_end > $__timeFrom\n  GROUP BY s.interval_end\n), previous_values AS (\n  SELECT to_local_time(tz(p.interval_end - INTERVAL '15 minutes', 'Europe/Ljubljana')) AS local_start,\n    CASE WHEN COUNT(p.interval_end) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_approx END)\n    END AS reading,\n    CASE WHEN COUNT(p.interval_end) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END)\n    END AS exact\n  FROM previous_slots p\n  LEFT JOIN meter_intervals m ON m.time = p.interval_end AND m.meter = 'pilot-1'\n    AND m.series = 'import'\n    AND m.time >= $__timeFrom - INTERVAL '171 hours'\n    AND m.time <= $__timeTo - INTERVAL '166 hours'\n  GROUP BY 1\n), comparison AS (\n  SELECT s.time, s.reading AS current_reading, s.exact AS current_exact,\n    p.reading AS previous_reading, p.exact AS previous_exact\n  FROM selected_values s\n  LEFT JOIN previous_values p\n    ON p.local_start = s.local_start - INTERVAL '7 days'\n    AND to_local_time(tz(s.time - INTERVAL '1 hour', 'Europe/Ljubljana')) <> s.local_start\n    AND to_local_time(tz(s.time + INTERVAL '1 hour', 'Europe/Ljubljana')) <> s.local_start\n)\nSELECT time, current_reading AS \"Izbrani dan\", previous_reading AS \"Isti dan prejšnjega tedna\" FROM comparison ORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "min": 0,
+          "decimals": 3,
+          "noValue": "Ni primerljive meritve",
+          "custom": {
+            "drawStyle": "bars",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisLabel": "kWh na 15 minut",
+            "fillOpacity": 65,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Izbrani dan"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Isti dan prejšnjega tedna"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none",
+          "hideZeros": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Odčitki povprečne moči po četrt urah",
+      "type": "table",
+      "description": "Čas je lokalni začetek četrture. Decimalne vrednosti so prikazane, kot so shranjene v zbirki.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH selected_slots AS (\n  SELECT UNNEST(generate_series(\n    date_bin(INTERVAL '15 minutes', $__timeFrom),\n    CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END,\n    INTERVAL '15 minutes'\n  )) AS interval_end\n), previous_slots AS (\n  SELECT UNNEST(generate_series(\n    date_bin(INTERVAL '15 minutes', $__timeFrom) - INTERVAL '170 hours',\n    CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours'\n      THEN $__timeTo - INTERVAL '166 hours' END,\n    INTERVAL '15 minutes'\n  )) AS interval_end\n), selected_values AS (\n  SELECT s.interval_end - INTERVAL '15 minutes' AS time,\n    to_local_time(tz(s.interval_end - INTERVAL '15 minutes', 'Europe/Ljubljana')) AS local_start,\n    CASE WHEN COUNT(m.time) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_approx END)\n    END AS reading,\n    CASE WHEN COUNT(m.time) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END)\n    END AS exact\n  FROM selected_slots s\n  LEFT JOIN meter_intervals m ON m.time = s.interval_end AND m.meter = 'pilot-1'\n    AND m.series = 'power' AND m.time > $__timeFrom AND m.time <= $__timeTo\n  WHERE s.interval_end > $__timeFrom\n  GROUP BY s.interval_end\n), previous_values AS (\n  SELECT to_local_time(tz(p.interval_end - INTERVAL '15 minutes', 'Europe/Ljubljana')) AS local_start,\n    CASE WHEN COUNT(p.interval_end) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_approx END)\n    END AS reading,\n    CASE WHEN COUNT(p.interval_end) = 1 THEN\n      MAX(CASE WHEN m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END)\n    END AS exact\n  FROM previous_slots p\n  LEFT JOIN meter_intervals m ON m.time = p.interval_end AND m.meter = 'pilot-1'\n    AND m.series = 'power'\n    AND m.time >= $__timeFrom - INTERVAL '171 hours'\n    AND m.time <= $__timeTo - INTERVAL '166 hours'\n  GROUP BY 1\n), comparison AS (\n  SELECT s.time, s.reading AS current_reading, s.exact AS current_exact,\n    p.reading AS previous_reading, p.exact AS previous_exact\n  FROM selected_values s\n  LEFT JOIN previous_values p\n    ON p.local_start = s.local_start - INTERVAL '7 days'\n    AND to_local_time(tz(s.time - INTERVAL '1 hour', 'Europe/Ljubljana')) <> s.local_start\n    AND to_local_time(tz(s.time + INTERVAL '1 hour', 'Europe/Ljubljana')) <> s.local_start\n)\nSELECT time AS \"Začetek intervala\", current_exact AS \"Izbrani dan (kW)\", previous_exact AS \"Isti dan prejšnjega tedna (kW)\" FROM comparison ORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Ni primerljive meritve"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md"
+      }
+    }
+  ],
+  "links": [
+    {
+      "type": "link",
+      "title": "Dnevni pregled",
+      "url": "/d/elektrarna-pilot-meter",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Vzorčni mesečni stroški",
+      "url": "/d/elektrarna-pilot-finance",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ]
+}

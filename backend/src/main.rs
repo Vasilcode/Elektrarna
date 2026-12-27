@@ -62,11 +62,12 @@ async fn main() -> std::io::Result<()> {
         .await
         .map_err(std::io::Error::other)?;
     let imports = moj_elektro::MojElektro::from_env(pool.clone()).map_err(std::io::Error::other)?;
-    let app = application(&config, pool, session_auth, imports.clone())?;
+    let app = application(&config, pool.clone(), session_auth, imports.clone())?;
     let host = config.backend_host;
     let port = config.backend_port;
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     imports.start_scheduler();
+    report_bundle_api::start_expiry_cleanup(pool);
 
     println!("Backend: http://{host}:{port}");
 

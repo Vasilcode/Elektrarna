@@ -16,3 +16,9 @@ test('finance rejects unknown prices, missing acknowledgement, wrong models and 
  for(const mutate of [(d:ReturnType<typeof fixture>)=>{d.model='annualNetting';},(d:ReturnType<typeof fixture>)=>{d.importPriceEurKwh='0.16';},(d:ReturnType<typeof fixture>)=>{d.valuation.balanceEur='-12.49';},(d:ReturnType<typeof fixture>)=>{d.valuation.direction='positive';},(d:ReturnType<typeof fixture>)=>{d.valuation.importCostEur='-15.00';},(d:ReturnType<typeof fixture>)=>{d.valuation.status='incomplete';}]){const d=fixture();mutate(d);await assert.rejects(getEnergyFinance(1,d.from,d.to,'0.15','0.05',true,json(d)),ApiError);}
  await assert.rejects(getEnergyFinance(1,'2026-11-27','2026-11-27','','0',true),ApiError);await assert.rejects(getEnergyFinance(1,'2026-11-27','2026-11-27','0','0',false),ApiError);
 });
+
+test('finance accepts leading zeroes while enforcing the numeric price limit', async () => {
+ const data = fixture();
+ assert.deepEqual(await getEnergyFinance(1, data.from, data.to, '0000000.15', '0000000.05', true, json(data)), data);
+ await assert.rejects(getEnergyFinance(1, data.from, data.to, '0001000000', '0.05', true, json(data)), ApiError);
+});

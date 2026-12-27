@@ -8,6 +8,8 @@
  import {Button} from '#lib/components/ui/button/index.js';
  import FinancialBalanceChart from './financial-balance-chart.svelte';
  let {meterId,from,to,active=true,onConfirmed}:{meterId:number;from:string;to:string;active?:boolean;onConfirmed?:(input:FinanceReportInput)=>void}=$props();
+ const uid = $props.id();
+ const modelLabelId = `${uid}-finance-model`;
  let model=$state<''|'separateEnergy'|'periodNetting'>('');
  let periods=$state<PricePeriod[]>(untrack(()=>[{from,to,importPriceEurKwh:'',exportPriceEurKwh:''}]));
  let confirmed=$state(false),billingConfirmed=$state(false),loading=$state(false),error=$state('');
@@ -19,8 +21,18 @@
  let dirty=$derived(result&&snapshot()!==saved);
  let rows=$derived(pane==='seasons'?result?.report.seasons:result?.report.months);
  const shift=(v:string,days:number)=>{const d=new Date(`${v}T00:00:00Z`);d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);};
- function addPeriod(){const p=periods.at(-1)!;const days=(Date.parse(p.to)-Date.parse(p.from))/86400000+1;if(!Number.isFinite(days)||days<2||periods.length>=48){error='Za novo ceno mora zadnje obdobje zajemati vsaj dva dneva. Največ 48 cenovnih obdobij.';return;}const end=p.to;const start=shift(p.from,Math.floor(days/2));p.to=shift(start,-1);periods.push({from:start,to:end,importPriceEurKwh:'',exportPriceEurKwh:''});confirmed=false;}
- function removePeriod(){const end=periods.at(-1)!.to;periods.pop();periods.at(-1)!.to=end;confirmed=false;}
+ function cancelPendingCalculation() {
+  if (!loading) return;
+  controller?.abort();
+  loading = false;
+ }
+ function resetConfirmation() {
+  confirmed = false;
+  billingConfirmed = false;
+  cancelPendingCalculation();
+ }
+ function addPeriod(){const p=periods.at(-1)!;const days=(Date.parse(p.to)-Date.parse(p.from))/86400000+1;if(!Number.isFinite(days)||days<2||periods.length>=48){error='Za novo ceno mora zadnje obdobje zajemati vsaj dva dneva. Največ 48 cenovnih obdobij.';return;}const end=p.to;const start=shift(p.from,Math.floor(days/2));p.to=shift(start,-1);periods.push({from:start,to:end,importPriceEurKwh:'',exportPriceEurKwh:''});resetConfirmation();}
+ function removePeriod(){const end=periods.at(-1)!.to;periods.pop();periods.at(-1)!.to=end;resetConfirmation();}
  async function calculate(){if(!model)return;controller?.abort();const abort=new AbortController();controller=abort;loading=true;error='';const state=snapshot();
   const input:FinanceReportInput={from,to,model,priceBasis:'excludingVat',pricePeriods:periods.map(p=>({...p,importPriceEurKwh:normalize(p.importPriceEurKwh),exportPriceEurKwh:normalize(p.exportPriceEurKwh)})),pricesConfirmed:confirmed,billingPeriodConfirmed:billingConfirmed};
   try{const d=await getFinanceReport(meterId,input,fetch,abort.signal);if(!abort.signal.aborted){result=d;saved=state;pane='summary';onConfirmed?.(structuredClone(input));}}
@@ -37,16 +49,16 @@
  {#if pane==='settings'}
   <h3>Način obračuna</h3><p class="hint">Vnesite cene iz svoje pogodbe. Izračun upošteva samo energijo. Omrežnina, prispevki, trošarina, DDV in drugi stroški so izključeni. Cenik se ne shrani v vaš uporabniški račun.</p>
   <form onsubmit={e=>{e.preventDefault();void calculate();}}>
-   <label><span id="report-model-label">Način vrednotenja</span><select aria-labelledby="report-model-label" required bind:value={model} onchange={()=>{confirmed=false;billingConfirmed=false;}}><option value="">Izberi model</option><option value="separateEnergy">Ločen obračun odjema in oddaje</option><option value="periodNetting">Netiranje celotnega obračunskega obdobja</option></select></label>
+   <label><span id={modelLabelId}>Način vrednotenja</span><select aria-labelledby={modelLabelId} required bind:value={model} onchange={resetConfirmation}><option value="">Izberi model</option><option value="separateEnergy">Ločen obračun odjema in oddaje</option><option value="periodNetting">Netiranje celotnega obračunskega obdobja</option></select></label>
    {#if model}
     <div class="price-list">{#each periods as p,i}<fieldset><legend>Cenovno obdobje {i+1}</legend><div class="price-grid">
-     <label>Od<input type="date" min={from} max={to} required bind:value={p.from} aria-label={`Od – cenovno obdobje ${i+1}`} /></label><label>Do vključno<input type="date" min={from} max={to} required bind:value={p.to} aria-label={`Do – cenovno obdobje ${i+1}`} /></label>
-     <label>{model==='periodNetting'?'Cena neto primanjkljaja':'Cena odjema'}<small>€/kWh brez DDV</small><input type="text" inputmode="decimal" required pattern={'[0-9]{1,6}([.,][0-9]{1,6})?'} bind:value={p.importPriceEurKwh} aria-label={`Cena odjema – obdobje ${i+1}`} /></label><label>{model==='periodNetting'?'Cena neto presežka':'Cena oddaje'}<small>€/kWh brez DDV</small><input type="text" inputmode="decimal" required pattern={'[0-9]{1,6}([.,][0-9]{1,6})?'} bind:value={p.exportPriceEurKwh} aria-label={`Cena oddaje – obdobje ${i+1}`} /></label>
+     <label>Od<input type="date" min={from} max={to} required bind:value={p.from} oninput={resetConfirmation} aria-label={`Od – cenovno obdobje ${i+1}`} /></label><label>Do vključno<input type="date" min={from} max={to} required bind:value={p.to} oninput={resetConfirmation} aria-label={`Do – cenovno obdobje ${i+1}`} /></label>
+     <label>{model==='periodNetting'?'Cena neto primanjkljaja':'Cena odjema'}<small>€/kWh brez DDV</small><input type="text" inputmode="decimal" required pattern={'0*[0-9]{1,6}([.,][0-9]{1,6})?'} bind:value={p.importPriceEurKwh} oninput={resetConfirmation} aria-label={`Cena odjema – obdobje ${i+1}`} /></label><label>{model==='periodNetting'?'Cena neto presežka':'Cena oddaje'}<small>€/kWh brez DDV</small><input type="text" inputmode="decimal" required pattern={'0*[0-9]{1,6}([.,][0-9]{1,6})?'} bind:value={p.exportPriceEurKwh} oninput={resetConfirmation} aria-label={`Cena oddaje – obdobje ${i+1}`} /></label>
     </div></fieldset>{/each}</div>
     <div class="row-actions">{#if model==='separateEnergy'}<Button variant="outline" onclick={addPeriod}>Dodaj spremembo cen</Button>{/if}{#if periods.length>1}<Button variant="ghost" onclick={removePeriod}>Združi zadnji obdobji</Button>{/if}</div>
-    {#if model==='periodNetting'}<p class="note">Pri netiranju obračunamo razliko med prevzemom in oddajo za celotno obdobje. Zato uporabimo eno cenovno obdobje, denarni rezultat pa prikažemo za vse mesece in letne čase skupaj.</p><label class="check"><input type="checkbox" required bind:checked={billingConfirmed} /><span>Izbrana datuma označujeta začetek in konec celotnega obračunskega obdobja iz moje pogodbe. Poznam obe enotni ceni in pogoje plačila neto presežka.</span></label>{/if}
+    {#if model==='periodNetting'}<p class="note">Pri netiranju obračunamo razliko med prevzemom in oddajo za celotno obdobje. Zato uporabimo eno cenovno obdobje, denarni rezultat pa prikažemo za vse mesece in letne čase skupaj.</p><label class="check"><input type="checkbox" required bind:checked={billingConfirmed} onchange={cancelPendingCalculation} /><span>Izbrana datuma označujeta začetek in konec celotnega obračunskega obdobja iz moje pogodbe. Poznam obe enotni ceni in pogoje plačila neto presežka.</span></label>{/if}
     <p class="hint">Cenovna obdobja naj si sledijo brez vrzeli in prekrivanja. Če po pogodbi za oddajo oziroma neto presežek ne prejmete plačila, vnesite 0. Če cene ne poznate, jo preverite v pogodbi. Izračun še ne podpira več tarif na isti dan, negativnih cen ali dinamičnih cen.</p>
-    <label class="check"><input type="checkbox" required bind:checked={confirmed} /><span>Potrjujem izbrani način obračuna. Za vsako navedeno obdobje potrjujem tudi, da obe vneseni ceni veljata in sta brez DDV.</span></label>
+    <label class="check"><input type="checkbox" required bind:checked={confirmed} onchange={cancelPendingCalculation} /><span>Potrjujem izbrani način obračuna. Za vsako navedeno obdobje potrjujem tudi, da obe vneseni ceni veljata in sta brez DDV.</span></label>
     <Button type="submit" disabled={loading||model==='periodNetting'&&periods.length!==1}>Izračunaj finančni pregled</Button>
    {/if}
   </form>
@@ -59,12 +71,12 @@
    <h3>Saldo energije za celotno izbrano obdobje</h3>
    {#if result.report.valuation.status==='incomplete'}<p class="note">Meritve niso popolne ali vsebujejo neuporabne zapise. Celotnega denarnega rezultata ne prikazujemo. {#if result.report.model==='separateEnergy'}V mesečnem pregledu si lahko ogledate rezultate za mesece, za katere so meritve popolne.{/if}</p>{/if}
    <div class="totals">{#each [{label:result.report.model==='periodNetting'?'Strošek neto primanjkljaja':'Strošek prevzete energije',value:result.report.valuation.importCostEur},{label:result.report.model==='periodNetting'?'Vrednost neto presežka':'Vrednost oddane energije',value:result.report.valuation.exportValueEur},{label:'Saldo energije',value:result.report.valuation.balanceEur}] as m,i}<div><span>{m.label}</span><strong class:positive={i===2&&result.report.valuation.direction==='positive'} class:negative={i===2&&result.report.valuation.direction==='negative'}>{euro(m.value)}</strong></div>{/each}</div>
-   {#if result.report.model==='periodNetting'}<p class="hint">Zneska temeljita na neto primanjkljaju oziroma presežku. Če upoštevamo intervale z uporabnimi meritvami v obeh smereh, znaša razlika med prevzemom in oddajo {metricLabel(result.report.energy.netImportKwh)} kWh. Primanjkljaj in presežek ovrednotimo po cenah, ki ste ju potrdili.</p>{:else}<FinancialBalanceChart rows={result.report.months} /><p class="hint">Zelen stolpec pomeni, da je vrednost oddaje presegla strošek prevzema, rdeč pa, da je bil strošek večji. Za oceno donosnosti elektrarne bi potrebovali tudi podatke o naložbi. Če za mesec ni rezultata, se stolpec ne prikaže.</p>{/if}
+   {#if result.report.model==='periodNetting'}<p class="hint">Zneska temeljita na neto primanjkljaju oziroma presežku. Če upoštevamo intervale z uporabnimi meritvami v obeh smereh, znaša razlika med prevzemom in oddajo {metricLabel(result.report.energy.netImportKwh)} kWh. Primanjkljaj in presežek ovrednotimo po cenah, ki ste ju potrdili.</p>{:else}<FinancialBalanceChart rows={result.report.months} /><p class="hint">Za oceno donosnosti elektrarne bi potrebovali tudi podatke o naložbi.</p>{/if}
    <dl class="coverage"><dt>Odjem</dt><dd>{metricLabel(result.report.energy.importKwh)} kWh · uporabni intervali: {result.report.coverage.importIntervals} / {result.report.coverage.expectedIntervals}</dd><dt>Oddaja</dt><dd>{metricLabel(result.report.energy.exportKwh)} kWh · uporabni intervali: {result.report.coverage.exportIntervals} / {result.report.coverage.expectedIntervals}</dd><dt>Skupna bilanca</dt><dd>Uporabni intervali v obeh smereh: {result.report.coverage.matchedIntervals} / {result.report.coverage.expectedIntervals}</dd></dl>
   {:else}
    <h3>{pane==='months'?'Mesečni pregled':'Pregled po letnih časih'}</h3>
    {#if result.report.model==='periodNetting'}<p class="note">Pri netiranju izračunamo denarni rezultat za celotno potrjeno obdobje. Za posamezne mesece in letne čase zato prikazujemo količine energije v kWh.</p>{:else}<FinancialBalanceChart rows={rows??[]} />{/if}
-   <p class="hint">Svetlejši stolpci prikazujejo izbran del meseca ali sezone. Natančni datumi in pokritost so v tabeli.</p>
+   <p class="hint">V tabeli lahko primerjate datume in pokritost vseh obdobij.</p>
    <DetailDialog class="report-table" priority={dirty?'standard':'important'} title={result.report.model==='periodNetting'?'Tabela energijskih količin':'Tabela z natančnimi zneski in pokritostjo'} wide>
    <div class="scroll"><table><thead><tr><th>Obdobje</th><th>Odjem (kWh)</th><th>Oddaja (kWh)</th>{#if result.report.model==='separateEnergy'}<th>Strošek (€)</th><th>Vrednost oddaje (€)</th><th>Saldo (€)</th>{/if}<th>Pokritost</th></tr></thead><tbody>{#each rows??[] as r}<tr><th scope="row">{r.label}<small>{r.from}–{r.to}</small>{#if r.calendarPartial}<small>Izbran del</small>{/if}</th><td>{metricLabel(r.energy.importKwh)}</td><td>{metricLabel(r.energy.exportKwh)}</td>{#if result.report.model==='separateEnergy'}<td>{euro(r.valuation?.importCostEur)}</td><td>{euro(r.valuation?.exportValueEur)}</td><td>{euro(r.valuation?.balanceEur)}</td>{/if}<td>{r.coverage.importIntervals}/{r.coverage.expectedIntervals} · odjem<br />{r.coverage.exportIntervals}/{r.coverage.expectedIntervals} · oddaja{#if r.coverage.matchedIntervals!==r.coverage.expectedIntervals||r.coverage.invalidReadings>0}<small>Nepopolne ali neuporabne meritve</small>{/if}</td></tr>{/each}</tbody></table></div>
    </DetailDialog>

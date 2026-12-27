@@ -3,7 +3,7 @@
  const uid=$props.id();
  import {untrack} from 'svelte';
  import {getPatternReport} from '#lib/api/client.js';
- import {metricLabel} from '#lib/charts/daily.js';
+ import {decimalLabel,metricLabel} from '#lib/charts/daily.js';
  import {calendarLabel,countLabel,shortCalendarLabel} from '#lib/charts/overview.js';
  import {heatmapWindow,shiftDate} from '#lib/charts/heatmap.js';
  import {Button} from '#lib/components/ui/button/index.js';
@@ -12,6 +12,7 @@
  let {meterId,from,to,initialDirection='import'}:{meterId:number;from:string;to:string;initialDirection?:'import'|'export'}=$props();
  let result=$state.raw<PatternReport|null>(null),loading=$state(false),error=$state(''),retry=$state(0),anchor=$state('');
  let direction=$state<'import'|'export'>(untrack(()=>initialDirection)),selectedDate=$state(''),allHours=$state(false);
+ let selectedHour=$state(0);
  let window=$derived(heatmapWindow(from,to,anchor||to));
  let day=$derived(result?.days.find(d=>d.date===selectedDate)??result?.days.at(-1));
  let reference=$derived(day?result?.referenceProfiles[day.weekday-1]:null);
@@ -23,15 +24,42 @@
  let daily=$derived(result?.days.map((d,i)=>({x:i+0.5,day:d,actual:full(d[direction])&&d[direction].energyKwh!==null?Number(d[direction].energyKwh):null,reference:d[direction].referenceEnergyKwh===null?null:Number(d[direction].referenceEnergyKwh)}))??[]);
  let maximum=$derived(Math.max(0,...daily.flatMap(d=>[d.actual??0,d.reference??0])));
  let hours=$derived(day?.hours.map(h=>({x:h.hour,value:full(h[direction])&&h[direction].averagePowerKw!==null?Number(h[direction].averagePowerKw):null,reference:reference?.hours[h.hour][direction],current:h[direction]}))??[]);
+ let activeHour=$derived(hours.find(h=>h.x===selectedHour));
  let hourMaximum=$derived(Math.max(0,...hours.flatMap(h=>[h.value??0,Number(h.reference?.upperFenceKw??0)])));
  let ticks=$derived(daily.filter((_,i)=>i%Math.max(1,Math.ceil(daily.length/5))===0||i===daily.length-1).map(d=>d.x));
  let visibleHours=$derived(allHours?day?.hours:day?.hours.slice(0,8));
  const labels={above:'Nad primerjalnim razponom',below:'Pod primerjalnim razponom',withinRange:'V primerjalnem razponu',compared:'Primerjava je na voljo',incompleteCurrent:'Nepopolne meritve',insufficientHistory:'Premalo preteklih meritev',nonexistentHour:'Ura ne obstaja'};
  const clock=(h:number)=>`${String(h).padStart(2,'0')}:00`;
+ const powerValue=(value:string|null|undefined)=>value==null?'Ni podatka':`${decimalLabel(value)} kW`;
+ let hourPointer:number|null=null,dayPointer:number|null=null;
+ function pointerFraction(event:PointerEvent,left:number,right:number){
+  if(!(event.currentTarget instanceof HTMLElement))return null;
+  const bounds=event.currentTarget.getBoundingClientRect(),width=bounds.width-left-right;
+  return width>0?(event.clientX-bounds.left-left)/width:null;
+ }
+ function selectHour(event:PointerEvent,clamp=false){
+  const fraction=pointerFraction(event,58,24);if(fraction===null)return;
+  const value=clamp?Math.min(1,Math.max(0,fraction)):fraction;
+  if(value<0||value>1)return;
+  selectedHour=Math.min(23,Math.floor(value*24));
+ }
+ function hourDown(event:PointerEvent){selectHour(event);if(event.pointerType==='pen'&&event.isPrimary){hourPointer=event.pointerId;const target=event.currentTarget;if(target instanceof HTMLElement){try{target.setPointerCapture(event.pointerId);}catch{}}}}
+ function hourMove(event:PointerEvent){if(event.pointerType==='touch')return;selectHour(event,hourPointer===event.pointerId);}
+ function hourEnd(event:PointerEvent){if(hourPointer===event.pointerId)hourPointer=null;}
+ function selectDay(event:PointerEvent,clamp=false){
+  const fraction=pointerFraction(event,58,24);if(fraction===null||!daily.length)return;
+  const value=clamp?Math.min(1,Math.max(0,fraction)):fraction;
+  if(value<0||value>1)return;
+  const next=daily[Math.min(daily.length-1,Math.floor(value*daily.length))];if(next&&next.day.date!==selectedDate){selectedDate=next.day.date;allHours=false;}
+ }
+ function dayDown(event:PointerEvent){selectDay(event);if(event.pointerType!=='mouse'&&event.isPrimary){dayPointer=event.pointerId;const target=event.currentTarget;if(target instanceof HTMLElement){try{target.setPointerCapture(event.pointerId);}catch{}}}}
+ function dayMove(event:PointerEvent){if(event.pointerType==='touch'){if(dayPointer===event.pointerId)selectDay(event,true);return;}selectDay(event,dayPointer===event.pointerId);}
+ function dayEnd(event:PointerEvent){if(dayPointer===event.pointerId)dayPointer=null;}
+ const rangeValue=(lower:string|null|undefined,upper:string|null|undefined)=>lower==null||upper==null?'Ni podatka':`${decimalLabel(lower)}–${decimalLabel(upper)} kW`;
  const shortDate=(date:string)=>new Intl.DateTimeFormat('sl-SI',{timeZone:'UTC',day:'numeric',month:'numeric'}).format(new Date(`${date}T12:00:00Z`));
  $effect(()=>{
   const id=meterId,a=window.from,b=window.to;void retry;
-  const controller=new AbortController();result=null;loading=true;error='';selectedDate='';allHours=false;
+  const controller=new AbortController();result=null;loading=true;error='';selectedDate='';allHours=false;hourPointer=null;dayPointer=null;
   void getPatternReport(id,a,b,fetch,controller.signal).then(data=>{if(!controller.signal.aborted)result=data;}).catch((e:unknown)=>{if(!controller.signal.aborted)error=e instanceof Error?e.message:'Primerjave s preteklostjo ni mogoče naložiti.';}).finally(()=>{if(!controller.signal.aborted)loading=false;});
   return()=>controller.abort();
  });
@@ -45,9 +73,10 @@
   <div class="metrics"><div><span>Primerljive lokalne ure</span><strong>{count.comparableHours}</strong></div><div><span>Nad primerjalnim razponom</span><strong>{count.aboveHours}</strong></div><div><span>Pod primerjalnim razponom</span><strong>{count.belowHours}</strong></div></div>
   {#if count.insufficientHistoryHours||count.incompleteHours}<p class="note">{#if count.insufficientHistoryHours}Premalo preteklih meritev ({countLabel(count.insufficientHistoryHours, 'hour')}). {/if}{#if count.incompleteHours}Nepopolne meritve v izbranem obdobju ({countLabel(count.incompleteHours, 'hour')}). {/if}Za te ure ne določamo odstopanja.</p>{/if}
   {#if result.days.length>1}<section class="daily-comparison" aria-label="Energija po dnevih in zgodovinska osnova"><h3>{title}: dnevi in zgodovinska osnova</h3><div class="legend"><span><i style:background={color}></i>Izmerjena energija</span><span><i class="reference"></i>Vrednost iz preteklih meritev</span><small>kWh</small></div>
-   <div class="chart" role="img" aria-label="Izmerjena dnevna energija in primerjalna osnova na istem merilu. Za dneve z nepopolnimi meritvami stolpec manjka. Vrednosti izbranega dne so spodaj.">
+   <div class="chart daily-chart" role="img" aria-label="Izmerjena dnevna energija in primerjalna osnova na istem merilu. Za dneve z nepopolnimi meritvami stolpec manjka. Vrednosti izbranega dne so spodaj. Dan lahko izberete tudi s klikom ali potezo po grafu." onpointerdown={dayDown} onpointermove={dayMove} onpointerup={dayEnd} onpointercancel={dayEnd} onlostpointercapture={dayEnd}>
     <ChartCore data={daily} x="x" y="actual" xDomain={[0,daily.length]} xNice={false} yDomain={[0,maximum>0?maximum*1.08:1]} yNice={false} height={260} padding={{top:16,right:24,bottom:42,left:58}} motion="none" tooltipContext={false}>
      {#snippet children({context})}<Svg><Grid y={{stroke:'var(--border)',strokeWidth:0.6}}/>
+      <line x1={context.xScale(daily.find(d=>d.day.date===day?.date)?.x??0)} x2={context.xScale(daily.find(d=>d.day.date===day?.date)?.x??0)} y1={context.yScale(0)} y2={context.yScale(maximum>0?maximum*1.08:1)} stroke="var(--foreground)" opacity="0.5" stroke-dasharray="4 4"/>
       {#each daily as d}{#if d.actual!==null}{@const x=context.xScale(d.x-0.3)}{@const w=context.xScale(d.x+0.3)-x}<rect x={x} y={context.yScale(d.actual)} width={w} height={Math.max(d.actual===0?1:0,context.yScale(0)-context.yScale(d.actual))} fill={color}><title>{d.day.date} · {metricLabel(d.day[direction].energyKwh)} kWh</title></rect>{/if}{/each}
       <Spline y="reference" defined={(d:{reference:number|null})=>d.reference!==null} stroke="var(--muted-foreground)" strokeWidth={2} stroke-dasharray="5 4" motion="none"/>
       <Points data={daily.filter(d=>d.reference!==null)} y="reference" r={3} fill="var(--muted-foreground)"/>
@@ -61,10 +90,11 @@
   <dl class="day-values"><div><dt>Izmerjena energija</dt><dd>{metricLabel(day[direction].energyKwh)} kWh{#if !full(day[direction])}<small>Delni seštevek</small>{/if}</dd></div><div><dt>Primerjalna vrednost za ta dan</dt><dd>{metricLabel(day[direction].referenceEnergyKwh)} kWh</dd></div><div><dt>Razlika pri popolni primerjavi</dt><dd>{metricLabel(day[direction].differenceKwh)} kWh<small>{labels[day[direction].status]}</small></dd></div></dl>
   <h3>Primerjava po lokalnih urah · kW</h3>
   <div class="legend"><span><i style:background={color}></i>Izmerjena povprečna moč</span><span><i class="reference"></i>Zgodovinska mediana</span><small>Siva površina: razpon metode</small></div>
-  <div class="hour-chart-scroll"><div class="chart hour-chart" role="img" aria-label="Povprečna moč po lokalnih urah v primerjavi z zgodovinsko mediano in razponom metode. Natančne vrednosti in stanja so v tabeli spodaj.">
+  <div class="hour-chart-scroll"><div class="chart hour-chart" role="img" aria-label="Povprečna moč po lokalnih urah v primerjavi s preteklostjo. Natančne vrednosti so na voljo v izbirniku ure in izpisu pod grafom. Uro lahko izberete tudi s klikom ali potezo po grafu." onpointerdown={hourDown} onpointermove={hourMove} onpointerup={hourEnd} onpointercancel={hourEnd} onlostpointercapture={hourEnd}>
    <ChartCore data={hours} x="x" y="value" xDomain={[0,24]} xNice={false} yDomain={[0,hourMaximum>0?hourMaximum*1.08:1]} yNice={false} height={280} padding={{top:20,right:24,bottom:42,left:58}} motion="none" tooltipContext={false}>
     {#snippet children({context})}<Svg><Grid y={{stroke:'var(--border)',strokeWidth:0.6}}/>
      {#each hours as h}{@const x=context.xScale(h.x)}{@const width=context.xScale(h.x+1)-x}
+      {#if h.x===selectedHour}<rect x={x} y={0} width={width} height={context.yScale(0)} fill="var(--foreground)" opacity="0.08"/>{/if}
       {#if h.reference?.lowerFenceKw!==null&&h.reference?.upperFenceKw!=null}<rect x={x} y={context.yScale(Number(h.reference.upperFenceKw))} width={width} height={Math.max(1,context.yScale(Number(h.reference.lowerFenceKw))-context.yScale(Number(h.reference.upperFenceKw)))} fill="var(--muted-foreground)" opacity={0.12}/>{/if}
       {#if h.reference?.medianPowerKw!=null}<line x1={x} x2={x+width} y1={context.yScale(Number(h.reference.medianPowerKw))} y2={context.yScale(Number(h.reference.medianPowerKw))} stroke="var(--muted-foreground)" stroke-width={2} stroke-dasharray="4 3"/>{/if}
       {#if h.value!==null}<rect x={x+width*0.2} y={context.yScale(h.value)} width={width*0.6} height={Math.max(h.value===0?1:0,context.yScale(0)-context.yScale(h.value))} fill={color}><title>{clock(h.x)}–{clock(h.x+1)} · {metricLabel(h.current.averagePowerKw)} kW · {labels[h.current.status]}</title></rect>{#if h.current.status==='above'||h.current.status==='below'}<text x={x+width/2} y={Math.max(12,context.yScale(h.value)-6)} text-anchor="middle" fill="var(--foreground)" font-size="14">{h.current.status==='above'?'↑':'↓'}</text>{/if}{/if}
@@ -74,7 +104,22 @@
    </ChartCore>
   </div>
   </div>
-  <p class="hint">Na manjšem zaslonu lahko graf pomaknete levo ali desno. Puščica ↑ označuje moč nad primerjalnim razponom, ↓ pa pod njim. Samo odstopanje še ne pove, ali se je spremenila uporaba naprav ali je prišlo do napake. Jeseni obe ponovitvi ure obravnavamo skupaj, spomladi za preskočeno uro ni primerjave.</p>
+  {#if activeHour}
+   <label class="day-picker">Ura za podrobno primerjavo
+    <select value={selectedHour} onchange={event=>selectedHour=Number(event.currentTarget.value)}>
+     {#each hours as hour (hour.x)}<option value={hour.x}>{clock(hour.x)}–{clock(hour.x+1)}</option>{/each}
+    </select>
+   </label>
+   <dl class="day-values">
+    <div><dt>Izmerjena povprečna moč</dt><dd>{powerValue(activeHour.value===null?null:activeHour.current.averagePowerKw)}</dd></div>
+    <div><dt>Zgodovinska mediana</dt><dd>{powerValue(activeHour.reference?.medianPowerKw)}</dd></div>
+    <div><dt>Primerjalni razpon</dt><dd>{rangeValue(activeHour.reference?.lowerFenceKw,activeHour.reference?.upperFenceKw)}</dd></div>
+    <div><dt>Razlika od mediane</dt><dd>{powerValue(activeHour.value===null?null:activeHour.current.differencePowerKw)}</dd></div>
+    <div><dt>Pretekli primerjalni dnevi</dt><dd>{activeHour.current.referenceSampleDays}/8</dd></div>
+    <div><dt>Uporabni intervali</dt><dd>{activeHour.current.usableIntervals} od {activeHour.current.expectedIntervals} <small>{labels[activeHour.current.status]}</small></dd></div>
+   </dl>
+  {/if}
+  <p class="hint">Uro in dan izberete tudi neposredno na grafu (klik ali poteza), s tipkovnico pa v izbirnikih pod grafoma. Na manjšem zaslonu lahko urni graf pomaknete levo ali desno. Puščica ↑ označuje moč nad primerjalnim razponom, ↓ pa pod njim. Samo odstopanje še ne pove, ali se je spremenila uporaba naprav ali je prišlo do napake. Jeseni obe ponovitvi ure obravnavamo skupaj, spomladi za preskočeno uro ni primerjave.</p>
   <DetailDialog class="hour-table" title="Urne vrednosti in podlaga primerjave" wide><div class="scroll"><table><thead><tr><th>Lokalna ura</th><th>Izmerjeno (kW)</th><th>Mediana (kW)</th><th>Primerjalni razpon (kW)</th><th>Razlika (kW)</th><th>Pretekli dnevi</th><th>Pokritost</th><th>Stanje</th></tr></thead><tbody>{#each visibleHours??[] as h}{@const v=h[direction]}<tr><th scope="row">{clock(h.hour)}–{clock(h.hour+1)}</th><td>{metricLabel(v.averagePowerKw)}</td><td>{metricLabel(v.referencePowerKw)}</td><td>{metricLabel(reference?.hours[h.hour][direction].lowerFenceKw)}–{metricLabel(reference?.hours[h.hour][direction].upperFenceKw)}</td><td>{metricLabel(v.differencePowerKw)}<small>{v.percentChange===null?'':`${metricLabel(v.percentChange,1)} %`}{#if v.percentUnavailableReason==='zeroBaseline'}Osnova je nič; odstotka ne računamo.{/if}</small></td><td><DetailDialog class="reference-dates" title={`${v.referenceSampleDays}/8 dni`}><p>{reference?.hours[h.hour][direction].dates.map(shortCalendarLabel).join(', ')||'Ni popolnih zgodovinskih vzorcev.'}</p><small>Oznake v preteklih meritvah: {countLabel(reference?.hours[h.hour][direction].annotatedIntervals??0, 'interval')}</small></DetailDialog></td><td>{v.usableIntervals}/{v.expectedIntervals}<small>{v.annotatedIntervals} z oznako</small></td><td>{labels[v.status]}</td></tr>{/each}</tbody></table></div><Button variant="ghost" onclick={()=>allHours=!allHours}>{allHours?'Prikaži manj':'Prikaži vseh 24 lokalnih ur'}</Button></DetailDialog>
   <DetailDialog class="support" title="Ponavljajoča se odstopanja" priority={runs.length?'important':'standard'}>{#if runs.length}<ul>{#each runs as r}<li>{calendarLabel(r.from)}–{calendarLabel(r.to)}: {countLabel(r.days, 'day')} zapored z najmanj tremi urami {r.direction==='above'?'nad':'pod'} razponom na dan (skupaj {countLabel(r.affectedHours, 'hour')}).</li>{/each}</ul>{:else if result.days.filter(d=>d[direction].status==='compared').length<3}<p class="hint">Za preverjanje ponavljajočega se odstopanja potrebujemo vsaj tri popolne primerljive dni.</p>{:else}<p class="hint">V izbranem obdobju primerjava ne pokaže ponavljajočih se odstopanj.</p>{/if}<p class="hint">Upoštevamo samo cele primerljive dni. Potrebni so vsaj trije zaporedni dnevi z najmanj tremi odstopajočimi urami v isti smeri in brez odstopanja v nasprotni smeri.</p></DetailDialog>
   <DetailDialog class="support" title="Ponedeljek–petek in sobota–nedelja" wide><p class="hint">Povprečna dnevna energija samo za popolne primerljive dni v isti skupini. Tudi praznike uvrščamo glede na dan v tednu.</p><div class="scroll"><table><thead><tr><th>Skupina</th><th>Primerljivi / izbrani dnevi</th><th>Izmerjeno (kWh/dan)</th><th>Zgodovinska osnova (kWh/dan)</th></tr></thead><tbody>{#each result.groups as g}<tr><th scope="row">{g.kind==='weekday'?'Ponedeljek–petek':'Sobota–nedelja'}</th><td>{g[direction].comparableDays}/{g.selectedDays}</td><td>{metricLabel(g[direction].averageMeasuredKwhPerDay)}</td><td>{metricLabel(g[direction].averageReferenceKwhPerDay)}</td></tr>{/each}</tbody></table></div></DetailDialog>
@@ -84,5 +129,5 @@
 <style>
  .historical-patterns{min-width:0}.history-controls,.directions,.paging{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.history-controls{justify-content:space-between}.directions button{padding:10px 0;min-height:44px;font-size:16px;color:var(--muted-foreground);cursor:pointer;border-bottom:2px solid transparent}.directions button.chosen{color:var(--foreground);border-color:var(--text-accent)}.scope,.hint,.reference-scope{font-size:16px;line-height:1.8;color:var(--muted-foreground);margin:16px 0}.reference-scope strong{font-weight:500;color:var(--foreground)}.note{font-size:16px;line-height:1.8;padding:16px 20px;margin:20px 0;background:var(--secondary);border-left:3px solid var(--text-accent)}.note p{margin-bottom:14px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin:28px 0}.metrics span{font-size:15px;line-height:1.6;color:var(--muted-foreground)}.metrics strong{display:block;font-size:32px;font-weight:550;font-variant-numeric:tabular-nums;margin-top:8px}h3{font-size:20px;font-weight:550;line-height:1.6;margin:32px 0 16px}.legend{display:flex;flex-wrap:wrap;gap:12px 24px;font-size:15px;line-height:1.7;margin-bottom:16px}.legend span{display:flex;gap:8px;align-items:center}.legend i{width:12px;height:4px;background:var(--data-import)}.legend .reference{background:repeating-linear-gradient(to right,var(--muted-foreground) 0 4px,transparent 4px 7px)}.legend small{font-size:14px;color:var(--muted-foreground)}.chart{width:100%;min-width:0}.chart :global(.lc-axis text){font-family:'Geist Variable',sans-serif;font-size:14px;fill:var(--muted-foreground);stroke:none;stroke-width:0;font-variant-numeric:tabular-nums}.day-picker{display:grid;gap:8px;max-width:420px;font-size:16px;line-height:1.7;margin:28px 0}select{font:inherit;min-height:48px;max-width:100%;min-width:0;padding:10px 12px;border:1px solid var(--field-border);background:var(--background);color:var(--foreground);border-radius:3px}.day-values{display:grid;gap:16px;margin:24px 0;max-width:850px}.day-values>div{display:flex;justify-content:space-between;gap:20px;font-size:16px;line-height:1.8}.day-values dt{color:var(--muted-foreground)}dd{text-align:right;font-variant-numeric:tabular-nums}dd small{display:block;font-size:14px;color:var(--muted-foreground)}:global(.hour-table),:global(.support),:global(.method){margin-top:24px}.scroll{max-width:100%;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums}th,td{text-align:right;white-space:nowrap;padding:14px 12px;border-bottom:1px solid var(--border)}th{font-weight:500;color:var(--muted-foreground)}th:first-child{text-align:left}td small{display:block;white-space:normal;max-width:220px;color:var(--muted-foreground);font-size:14px}ul{padding-left:24px;font-size:16px;line-height:1.8}li{margin-block:12px}@media(max-width:600px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.metrics>div:first-child{grid-column:1/-1}.day-values>div{flex-wrap:wrap;gap:4px}dd{text-align:left}.paging{gap:8px}.paging :global(button){white-space:normal;height:auto;min-height:44px}}
 :global(.reference-dates) p{max-width:250px;white-space:normal;font-size:14px;line-height:1.75}
-.hour-chart-scroll{max-width:100%;overflow-x:auto}.hour-chart{min-width:560px}
+.hour-chart-scroll{max-width:100%;overflow-x:auto}.hour-chart{min-width:560px;cursor:crosshair}.daily-chart{touch-action:pan-y;cursor:pointer}
 </style>

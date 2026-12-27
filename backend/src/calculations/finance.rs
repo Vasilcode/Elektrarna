@@ -7,15 +7,13 @@ pub enum FinanceError {
     InvalidEnergy,
 }
 pub fn parse_price(raw: &str) -> Result<BigDecimal, FinanceError> {
-    let parts: Vec<_> = raw.split('.').collect();
-    if parts.is_empty()
-        || parts.len() > 2
-        || parts[0].is_empty()
-        || parts[0].len() > 6
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
-        || parts.get(1).is_some_and(|p| p.len() > 6)
+    let (whole, fraction) = raw
+        .split_once('.')
+        .map_or((raw, None), |(whole, fraction)| (whole, Some(fraction)));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole)
+        || whole.trim_start_matches('0').len() > 6
+        || fraction.is_some_and(|part| part.len() > 6 || !digits(part))
     {
         return Err(FinanceError::InvalidPrice);
     }
@@ -139,6 +137,10 @@ mod tests {
         for raw in ["", "-1", "1e2", "NaN", "0,15", "1.", "1000000", "0.1234567"] {
             assert!(parse_price(raw).is_err());
         }
+        assert_eq!(parse_price("0000000.15"), parse_price("0.15"));
+        assert_eq!(parse_price("0000000"), parse_price("0"));
+        assert!(parse_price("0001000000").is_err());
+        assert!(parse_price("1.2.3").is_err());
         let v = value_energy(
             Some("9007199254740993.10"),
             Some("0"),

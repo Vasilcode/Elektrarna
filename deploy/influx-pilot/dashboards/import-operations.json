@@ -1,0 +1,346 @@
+{
+  "uid": "elektrarna-pilot-import-operations",
+  "title": "Stanje uvozov · lokalni pilot",
+  "description": "Operativni pregled sintetičnih dogodkov uvoza `import_operations` (meter `pilot-1`, source `moj-elektro`). Vsaj query odgovarja za eno izvisanje: zadnji poskus, zadnja zaključena poizvedba, zadnji uvoz z odčitki, zadnji odčitel, zamik in zadnje stanje; tabla pokazuje celoten nabor dogodkov.",
+  "schemaVersion": 41,
+  "editable": false,
+  "tags": [
+    "pilot"
+  ],
+  "timezone": "Europe/Ljubljana",
+  "time": {
+    "from": "2026-06-18T00:00:00.000Z",
+    "to": "2026-06-19T00:00:00.000Z"
+  },
+  "refresh": "",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Zadnji poskus",
+      "description": "Čas zadnjega poskusa (največji čas dogodka) v izbranem obdobju.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "noValue": "Ni podatka"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT EXTRACT(EPOCH FROM MAX(time)) * 1000 AS \"Čas\" FROM import_operations WHERE meter = 'pilot-1' AND source = 'moj-elektro' AND time > $__timeFrom AND time <= $__timeTo"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Zadnja zaključena poizvedba",
+      "description": "Čas zadnjega uspešnega ali praznega odgovora (status ok ali empty).",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "noValue": "Ni podatka"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT EXTRACT(EPOCH FROM MAX(time)) * 1000 AS \"Čas\" FROM import_operations WHERE meter = 'pilot-1' AND source = 'moj-elektro' AND time > $__timeFrom AND time <= $__timeTo AND status IN ('ok','empty')"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Zadnji uvoz z odčitki",
+      "description": "Čas zadnjega uspešnega uvoza z vsakim odčitkom (status ok in readings_count > 0).",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "noValue": "Ni podatka"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT EXTRACT(EPOCH FROM MAX(time)) * 1000 AS \"Čas\" FROM import_operations WHERE meter = 'pilot-1' AND source = 'moj-elektro' AND time > $__timeFrom AND time <= $__timeTo AND status = 'ok' AND readings_count > 0"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Zadnji odčitek",
+      "description": "Konec največjega znanega latest_reading_ns (največji konec izvorne meritev).",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso",
+          "noValue": "Ni podatka"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT MAX(latest_reading_ns) / 1000000 AS \"Čas\" FROM import_operations WHERE meter = 'pilot-1' AND source = 'moj-elektro' AND time > $__timeFrom AND time <= $__timeTo"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Zamik ob zadnjem poskusu",
+      "description": "Zamik med zadnjim poskusom (največji čas dogodka) in največjim znanim konecom izvorne meriteve, v sekundah.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 5,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Ni podatka"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT EXTRACT(EPOCH FROM MAX(time)) - MAX(latest_reading_ns) / 1000000000.0 AS \"Zamik\" FROM import_operations WHERE meter = 'pilot-1' AND source = 'moj-elektro' AND time > $__timeFrom AND time <= $__timeTo"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Zadnje stanje",
+      "description": "Stanje zadnjega poskus (največji čas dogodka): Uspešno, Brez meritev ali Napaka.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Ni podatka"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE status WHEN 'ok' THEN 'Uspešno' WHEN 'empty' THEN 'Brez meritev' WHEN 'error' THEN 'Napaka' ELSE status END AS \"Stanje\" FROM import_operations WHERE meter = 'pilot-1' AND source = 'moj-elektro' AND time > $__timeFrom AND time <= $__timeTo ORDER BY time DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Poskusi uvoza",
+      "description": "Vsi dogodki uvoza, največji čas prve (zaporedje odvisno od prikaza).",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Ni podatka"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT time AS \"Čas\", CASE status WHEN 'ok' THEN 'Uspešno' WHEN 'empty' THEN 'Brez meritev' WHEN 'error' THEN 'Napaka' ELSE status END AS \"Stanje\", readings_count AS \"Odčitki\" FROM import_operations WHERE meter = 'pilot-1' AND source = 'moj-elektro' AND time > $__timeFrom AND time <= $__timeTo ORDER BY time DESC"
+        }
+      ]
+    }
+  ]
+}

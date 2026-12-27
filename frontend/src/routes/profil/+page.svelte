@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { ArrowLeft, ChevronRight, FileText, Plug, Upload, UserRound } from '@lucide/svelte';
 	import type { PageProps } from './$types';
-	import BrandLogo from '#lib/components/brand/brand-logo.svelte';
-	import ThemeToggle from '#lib/components/theme/theme-toggle.svelte';
+	import StandaloneHeader from '#lib/components/navigation/standalone-header.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 
 	let { data, form }: PageProps = $props();
@@ -50,13 +49,10 @@
 </svelte:head>
 
 <div class="profile-page">
-	<header class="topbar">
-		<a class="brand" href="/" aria-label="elektrarna.si – nazaj na pregled"><BrandLogo /></a>
-		<ThemeToggle />
-	</header>
+	<StandaloneHeader />
 
 	<main>
-		<a class="back" href="/"><ArrowLeft size={17} aria-hidden="true" /> Nazaj na pregled</a>
+		<a class="back" href="/"><ArrowLeft size={18} aria-hidden="true" /> Nazaj na pregled</a>
 		<h1>Profil</h1>
 
 		<div class="profile-layout">
@@ -80,6 +76,7 @@
 			<div class="profile-settings">
 				<section id="dodaj-podatke" aria-labelledby="data-heading">
 					<h2 id="data-heading">Dodaj podatke</h2>
+					<a class="text-link" href="/podatki">Pomagajte mi izbrati način vnosa</a>
 					<ul class="sources">
 						{#each sources as source (source.href)}
 							<li>
@@ -128,23 +125,14 @@
 
 <style>
 	.profile-page {
-		max-width: 1120px;
+		max-width: 1080px;
 		margin-inline: auto;
-		padding-inline: clamp(18px, 4vw, 36px);
+		padding-inline: var(--standalone-gutter);
 		color: var(--foreground);
 	}
 
-	.topbar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 16px;
-		padding-block: 20px;
-		border-bottom: 1px solid var(--border);
-	}
 
-	.brand { display: block; width: 184px; max-width: 60%; }
-	main { max-width: 980px; margin: 20px auto 64px; }
+	main { max-width: 980px; margin: var(--standalone-main-spacing) auto 64px; }
 
 	.back, .text-link {
 		display: inline-flex;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';import test from 'node:test';
-import {getEnergyReport,exportEnergyReport,exportIntervalCsv,ApiError} from '../src/lib/api/client.ts';
+import {getEnergyReport,exportEnergyReport,exportIntervalCsv,prepareEnergyReport,ApiError} from '../src/lib/api/client.ts';
+import type {ReportPreparation} from '../src/lib/types/energy.ts';
 const json=(v:unknown):typeof fetch=>async()=>new Response(JSON.stringify(v));
 function fixture(empty=false){
  const series=(energy:string)=>({energyKwh:empty?null:energy,averagePowerKw:empty?null:energy==='96'?'4':'1',maximumPowerKw:empty?null:energy==='96'?'4':'1',peakIntervalEndUtc:empty?null:'2026-11-26T23:15:00Z',expectedIntervals:96,receivedIntervals:empty?0:96,usableIntervals:empty?0:96,missingIntervals:empty?96:0,duplicateIntervals:0,invalidReadings:0,annotatedIntervals:0,coveragePercent:empty?'0':'100',complete:!empty});
@@ -39,6 +40,57 @@ test('view reports send explicit settings and confirmed prices without rounding 
  let called=false;const never:typeof fetch=async()=>{called=true;return new Response();};
  for(const change of [{analysisFrom:'2026-11-26'},{thresholdKw:'-1'},{startHour:6},{profile:'lite' as const,comparisonFrom:'2026-11-01',comparisonTo:'2026-11-02'},{seasonComparison:{kind:'winter' as const,currentYear:2026,previousYear:2026}}])await assert.rejects(prepareEnergyReport(1,{...input,...change},never),ApiError);
  assert.equal(called,false);
+});
+
+function reportPreparation():ReportPreparation {
+ const {from,to}=fixture().report;
+ return {
+  from,to,grouping:'month',profile:'lite',analysisFrom:from,analysisTo:to,detailDate:to,
+  thresholdKw:'5',startHour:22,endHour:6
+ };
+}
+
+test('report preparation sends the selected sections, including an explicit overview-only selection',async()=>{
+ const base=fixture();
+ const common=reportPreparation();
+ for(const sections of [[],['night','quality']] satisfies NonNullable<ReportPreparation['sections']>[]) {
+  const input={...common,sections};
+  const response={...base,report:{...base.report,edition:{
+   profile:input.profile,bundleId:'cd'.repeat(32),analysisFrom:input.analysisFrom,
+   analysisTo:input.analysisTo,detailDate:input.detailDate,settings:[],
+   sections:[{title:'Dnevni pregled',charts:1,tables:1},
+    ...sections.map(section=>({title:section,charts:1,tables:1}))]
+  }}};
+  const fetcher:typeof fetch=async(path,init)=>{
+   assert.equal(path,'/api/meters/1/report-prepare');
+   assert.equal(init?.method,'POST');
+   assert.deepEqual(JSON.parse(String(init?.body)),input);
+   return new Response(JSON.stringify(response));
+  };
+  assert.deepEqual(await prepareEnergyReport(1,input,fetcher),response);
+ }
+});
+
+test('report preparation rejects invalid sections and missing section settings before sending a request',async()=>{
+ const common=reportPreparation();
+ const pro:ReportPreparation={...common,profile:'pro'};
+ const fetcher:typeof fetch=async()=>{assert.fail('Invalid section selection reached the API.');};
+ const invalid:ReportPreparation[]=[
+  {...common,sections:['overview'] as unknown as ReportPreparation['sections']},
+  {...common,sections:['quality','quality']},
+  {...common,sections:['heatmap']},
+  {...common,sections:['finance']},
+  {...pro,sections:['comparison']},
+  {...pro,sections:['comparison'],comparisonFrom:'2026-11-26'},
+  {...pro,sections:['seasonComparison']},
+  {...pro,sections:['finance']},
+  {...pro,sections:['finance'],finance:{
+   from:pro.from,to:pro.to,model:'separateEnergy',priceBasis:'excludingVat',
+   pricePeriods:[{from:pro.from,to:pro.to,importPriceEurKwh:'0.2',exportPriceEurKwh:'0.1'}],
+   pricesConfirmed:false,billingPeriodConfirmed:false
+  }}
+ ];
+ for(const input of invalid) await assert.rejects(prepareEnergyReport(1,input,fetcher),ApiError);
 });
 
 test('report finding descriptions and units stay identical to the application',async()=>{

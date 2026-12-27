@@ -1,8 +1,8 @@
 <script lang="ts">
+	import { ArrowLeft } from '@lucide/svelte';
 	import { onMount, tick } from 'svelte';
 	import type { PageProps } from './$types';
-	import BrandLogo from '#lib/components/brand/brand-logo.svelte';
-	import ThemeToggle from '#lib/components/theme/theme-toggle.svelte';
+	import StandaloneHeader from '#lib/components/navigation/standalone-header.svelte';
 	import { Button, buttonVariants } from '#lib/components/ui/button/index.js';
 	import { calendarLabel } from '#lib/charts/overview.js';
 
@@ -18,6 +18,7 @@
 		readings: number | null;
 		message: string | null;
 		latestDate: string | null;
+		lastImportedDate?: string | null;
 		lastSuccessAt: string | null;
 		autoRefresh: boolean;
 	}
@@ -160,13 +161,10 @@
 </svelte:head>
 
 <div class="data-page">
-	<header>
-		<a href="/" aria-label="elektrarna.si – nazaj na pregled"><BrandLogo /></a>
-		<ThemeToggle />
-	</header>
+	<StandaloneHeader />
 
 	<main>
-		<a class="text-link" href="/profil">← Nazaj na profil</a>
+		<a class="back text-link" href="/podatki"><ArrowLeft size={18} aria-hidden="true" /> Nazaj na dodajanje podatkov</a>
 		<h1>Poveži Moj Elektro</h1>
 		<p class="intro">Prenesite meritve svojega merilnega mesta v Elektrarno.si in jih odprite v dnevnem pregledu.</p>
 		<p><a class="text-link" href="/podatki/datoteka">Naloži datoteko z meritvami brez žetona</a></p>
@@ -235,8 +233,11 @@
 							<div><dt>Samodejno osveževanje</dt><dd>{entry.autoRefresh ? 'Vklopljeno' : 'Izklopljeno'}</dd></div>
 						</dl>
 						<div class="actions">
-							{#if entry.latestDate}
-								<a class={buttonVariants()} href={`/?meter=${entry.meterId}`}>Odpri dnevni pregled</a>
+							{#if entry.lastImportedDate || entry.latestDate}
+								<a class={buttonVariants()} href={`/?${new URLSearchParams({
+									meter: String(entry.meterId),
+									date: entry.lastImportedDate ?? entry.latestDate ?? ''
+								})}`}>{entry.lastImportedDate ? 'Odpri uvožene meritve' : 'Odpri zadnje razpoložljive meritve'}</a>
 							{/if}
 							{#if entry.status === 'v_teku'}
 								<Button variant="outline" disabled={pending} onclick={() => submit('cancel', { meterId: entry.meterId })}>Prekliči uvoz</Button>
@@ -276,11 +277,11 @@
 </div>
 
 <style>
-	.data-page { max-width: 1080px; margin: auto; padding: 0 clamp(16px, 4vw, 28px); }
-	header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 24px 0; border-bottom: 1px solid var(--border); }
-	header a { display: block; width: 190px; max-width: 55%; }
-	main { max-width: 760px; margin: 34px auto 72px; }
-	h1 { margin: 18px 0 8px; font-size: clamp(29px, 6vw, 40px); line-height: 1.15; font-weight: 580; }
+	.data-page { max-width: 1080px; margin: auto; padding-inline: var(--standalone-gutter); }
+	main { max-width: 760px; margin: var(--standalone-main-spacing) auto 64px; }
+	.back { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+	.back :global(svg) { flex-shrink: 0; }
+	h1 { margin: 8px 0 12px; font-size: clamp(29px, 6vw, 40px); line-height: 1.15; font-weight: 580; }
 	h2 { font-size: 23px; font-weight: 580; margin-bottom: 10px; }
 	h3 { font-size: 20px; font-weight: 570; }
 	p, li, label, dd, dt { font-size: 16px; line-height: 1.6; }

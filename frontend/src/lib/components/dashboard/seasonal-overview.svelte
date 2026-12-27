@@ -2,7 +2,7 @@
  import DetailDialog from '#lib/components/ui/detail-dialog.svelte';
  import {untrack} from 'svelte';
  import { getSeasonalAnalytics } from '#lib/api/client.js';
- import { metricLabel } from '#lib/charts/daily.js';
+ import { decimalLabel, metricLabel } from '#lib/charts/daily.js';
  import type {SeasonalAnalytics} from '#lib/types/energy.js';
  import {ChartCore,Svg,Grid,Axis} from 'layerchart/svg';
  import {scaleBand} from 'd3-scale';
@@ -11,22 +11,43 @@
  let result=$state.raw<SeasonalAnalytics|null>(null),loading=$state(false),error=$state(''),retry=$state(0);
  let selectedYear=$state(untrack(()=>to.slice(0,4))),scope=$state<'selected'|'year'>('selected'),appliedYear=$state('');
  let mode=$state<'energy'|'net'|'daily'>('energy');
+ let selectedSeason=$state('');
  const compareModule=()=>import('./season-year-comparison.svelte');
  let comparisonOpen=$state(false);
  let range=$derived(scope==='year'?{from:`${Number(appliedYear)-1}-12-01`,to:`${appliedYear}-11-30`}:{from,to});
  let data=$derived(result?.seasons.map((s,index)=>{
-  const i=s.summary.series.find(s=>s.quantity==='energy'&&s.direction==='import')!.analysis.available.energyKwh;
-  const e=s.summary.series.find(s=>s.quantity==='energy'&&s.direction==='export')!.analysis.available.energyKwh;
-  const a=mode==='energy'?i:mode==='daily'?s.dailyAverage.importKwh:s.summary.energyBalance.available.netImportKwh;
-  const b=mode==='energy'?e:mode==='daily'?s.dailyAverage.exportKwh:null;
-  return {x:String(index),season:s,first:a===null?null:Number(a),second:b===null?null:Number(b)};
+  const i=s.summary.series.find(s=>s.quantity==='energy'&&s.direction==='import')!.analysis;
+  const e=s.summary.series.find(s=>s.quantity==='energy'&&s.direction==='export')!.analysis;
+  const a=mode==='energy'?i.available.energyKwh:mode==='daily'?s.dailyAverage.importKwh:s.summary.energyBalance.available.netImportKwh;
+  const b=mode==='energy'?e.available.energyKwh:mode==='daily'?s.dailyAverage.exportKwh:null;
+  return {x:String(index),season:s,imported:i.coverage,exported:e.coverage,firstExact:a,secondExact:b,
+   first:a===null?null:Number(a),second:b===null?null:Number(b)};
  })??[]);
+ let active=$derived(data.find(item=>item.x===selectedSeason)??data[0]);
+ let unit=$derived(mode==='daily'?'kWh/dan':'kWh');
+ let firstLabel=$derived(mode==='net'?'Neto odjem':'Prevzem iz omrežja');
+ const secondLabel='Oddaja v omrežje';
+ const chartPadding={top:16,right:12,bottom:56,left:54};
+ const valueLabel=(value:string|null,unit:string)=>value===null?'Ni podatka':`${decimalLabel(value)} ${unit}`;
+ function selectAt(event:PointerEvent){
+  if(!(event.currentTarget instanceof HTMLElement)||!data.length)return;
+  const bounds=event.currentTarget.getBoundingClientRect();
+  const width=bounds.width-chartPadding.left-chartPadding.right;
+  if(width<=0)return;
+  const scale=scaleBand().domain(data.map(item=>item.x)).range([0,width]).padding(0.3);
+  const x=event.clientX-bounds.left-chartPadding.left;
+  if(x>=0&&x<=width){
+   const offset=(scale(data[0].x)??0)+scale.bandwidth()/2;
+   const index=Math.max(0,Math.min(data.length-1,Math.round((x-offset)/scale.step())));
+   selectedSeason=data[index].x;
+  }
+ }
  let values=$derived(data.flatMap(d=>[d.first,d.second]).filter((v):v is number=>v!==null));
  let minimum=$derived(Math.min(0,...values)),maximum=$derived(Math.max(0,...values));
  function yearView(){const y=Number(selectedYear);if(!/^\d{4}$/.test(selectedYear)||y<1001||y>9999){error='Izberite leto med 1001 in 9999.';return;}appliedYear=selectedYear;scope='year';retry+=1;}
  $effect(()=>{
   const id=meterId,first=range.from,last=range.to;void retry;
-  const controller=new AbortController();result=null;error='';loading=true;
+  const controller=new AbortController();result=null;selectedSeason='';error='';loading=true;
   void getSeasonalAnalytics(id,first,last,fetch,controller.signal).then(d=>{if(!controller.signal.aborted)result=d;})
    .catch((e:unknown)=>{if(!controller.signal.aborted)error=e instanceof Error?e.message:'Sezon ni mogoče naložiti.';})
    .finally(()=>{if(!controller.signal.aborted)loading=false;});
@@ -42,14 +63,17 @@
  {#if result}
   <h3>Sezonski pregled: {result.from}–{result.to}</h3>
   {#if result.seasons.some(s=>!s.complete)}<p class="note">Za nekatere letne čase je prikazan le delni seštevek. V tabeli lahko preverite, ali ste izbrali le del sezone ali pa v izbranem obdobju manjkajo meritve.</p>{/if}
-  <div class="tabs" role="group" aria-label="Sezonski kazalnik">{#each [{key:'energy',label:'Odjem in oddaja · kWh'},{key:'net',label:'Neto odjem · kWh'},{key:'daily',label:'Na izbrani dan · kWh/dan'}] as tab}<button class:chosen={mode===tab.key} aria-pressed={mode===tab.key} onclick={()=>mode=tab.key as typeof mode}>{tab.label}</button>{/each}</div>
-  <div class="legend"><span><i></i>{mode==='net'?'Presežek odjema (+)':'Odjem'}</span><span><i class="export"></i>{mode==='net'?'Presežek oddaje (−)':'Oddaja'}</span><small>{mode==='daily'?'kWh/dan':'kWh'}</small></div>
-  <div class="chart-scroll"><div class="chart" style:min-width={data.length>5?`${data.length*115}px`:undefined} role="img" aria-label="Primerjava energije po letnih časih. Delne sezone so svetlejše. Podrobnosti so v tabeli spodaj.">
-   <ChartCore {data} x="x" y="first" xScale={scaleBand().padding(0.3)} xDomain={data.map(d=>d.x)} yDomain={[minimum<0?minimum*1.08:0,maximum>0?maximum*1.08:minimum<0?0:1]} yNice={false} height={320} padding={{top:16,right:24,bottom:65,left:70}} motion="none" tooltipContext={false}>
+  <div class="tabs" role="group" aria-label="Sezonski kazalnik">{#each [{key:'energy',label:'Prevzem in oddaja · kWh'},{key:'net',label:'Neto odjem · kWh'},{key:'daily',label:'Povprečje na dan · kWh/dan'}] as tab}<button class:chosen={mode===tab.key} aria-pressed={mode===tab.key} onclick={()=>mode=tab.key as typeof mode}>{tab.label}</button>{/each}</div>
+  <div class="legend"><span><i></i>{mode==='net'?'Presežek prevzema (+)':firstLabel}</span><span><i class="export"></i>{mode==='net'?'Presežek oddaje (−)':secondLabel}</span><small>{unit}</small></div>
+  {#if !values.length}<p class="note">Za izbrani kazalnik ni podatkov.</p>{:else}
+  <div class="chart-scroll"><div class="chart" style:min-width={data.length>4?`${data.length*76}px`:undefined} role="img" aria-label={`Primerjava energije po letnih časih v ${unit}. Za natančne vrednosti izberite sezono pod grafom.`} onpointerdown={selectAt}>
+   <ChartCore {data} x="x" y="first" xScale={scaleBand().padding(0.3)} xDomain={data.map(d=>d.x)} yDomain={[minimum<0?minimum*1.08:0,maximum>0?maximum*1.08:minimum<0?0:1]} yNice={false} height={290} padding={chartPadding} motion="none" tooltipContext={false}>
     {#snippet children({context})}<Svg><Grid y={{stroke:'var(--border)',strokeWidth:0.6}} />
-     {#each data as d}{@const x=context.xScale(d.x)??0}{@const width=context.xScale.bandwidth?.()??0}
+     {#each data as d (d.x)}{@const x=context.xScale(d.x)??0}{@const width=context.xScale.bandwidth?.()??0}
+      {#if active?.x===d.x}<rect x={x-3} y={0} width={width+6} height={context.yScale(minimum<0?minimum*1.08:0)} fill="var(--foreground)" opacity={0.07}/>{/if}
       {#each mode==='net'?[d.first]:[d.first,d.second] as value,j}{#if value!==null}
-       <rect x={x+(mode!=='net'?j*width/2:0)} y={Math.min(context.yScale(0),context.yScale(value))} width={mode==='net'?width:width/2} height={Math.max(value===0?1:0,Math.abs(context.yScale(value)-context.yScale(0)))} fill={mode==='net'&&value<0||j===1?'var(--data-export)':'var(--data-import)'} opacity={d.season.complete?1:0.5}><title>{d.season.label} · {d.season.complete?'Celotna sezona':'Delna sezona'} · {new Intl.NumberFormat('sl-SI',{maximumFractionDigits:3}).format(value)} {mode==='daily'?'kWh/dan':'kWh'}</title></rect>
+       {@const complete=!d.season.calendarPartial&&(mode==='net'?d.season.summary.energyBalance.complete:(j===0?d.imported:d.exported).status==='complete')}
+       <rect x={x+(mode!=='net'?j*width/2:0)} y={Math.min(context.yScale(0),context.yScale(value))} width={mode==='net'?width:width/2} height={Math.max(value===0?1:0,Math.abs(context.yScale(value)-context.yScale(0)))} fill={mode==='net'&&value<0||j===1?'var(--data-export)':'var(--data-import)'} opacity={complete?1:0.6}><title>{d.season.label} · {j===0?firstLabel:secondLabel} · {valueLabel(j===0?d.firstExact:d.secondExact,unit)}</title></rect>
       {/if}{/each}
      {/each}
      <Axis placement="left" ticks={5} format={n=>new Intl.NumberFormat('sl-SI',{maximumFractionDigits:1}).format(n)} tickMarks={false} tickLabelProps={{stroke:'none',strokeWidth:0,fontSize:14}} />
@@ -57,7 +81,22 @@
     </Svg>{/snippet}
    </ChartCore>
   </div></div>
-  <p class="hint">Svetlejši stolpci označujejo nepopolne sezone, prazno polje pa pomeni, da vrednost ni na voljo. Različno dolge sezone lažje primerjate po dnevnem povprečju. Za vsako smer ga prikažemo, ko so meritve za izbrane dni popolne. Neto odjem je razlika med prevzeto in oddano energijo v kWh. Za finančni rezultat potrebujete še cene. Na manjšem zaslonu lahko graf in tabelo pomaknete levo ali desno.</p>
+  {/if}
+  {#if active}
+   <div class="season-selection">
+    <label>Izberite sezono
+     <select value={active.x} onchange={event=>selectedSeason=event.currentTarget.value}>
+      {#each data as item (item.x)}<option value={item.x}>{item.season.label}</option>{/each}
+     </select>
+    </label>
+    <dl>
+     <div><dt>{firstLabel}</dt><dd>{valueLabel(active.firstExact,unit)}</dd></div>
+     {#if mode!=='net'}<div><dt>{secondLabel}</dt><dd>{valueLabel(active.secondExact,unit)}</dd></div>{/if}
+    </dl>
+    <small>{active.season.calendarPartial?'Izbrani del sezone. ':''}{#if mode==='net'}Skupni uporabni intervali: {active.season.summary.energyBalance.matchedIntervals} od {active.season.summary.energyBalance.expectedIntervals}.{:else}Uporabni intervali za prevzem: {active.imported.usableIntervals} od {active.imported.expectedIntervals}. Za oddajo: {active.exported.usableIntervals} od {active.exported.expectedIntervals}.{/if}</small>
+   </div>
+  {/if}
+  <p class="hint">Svetlejši stolpci označujejo del sezone ali nepopolno pokritost izbrane serije. Dnevno povprečje pomaga primerjati različno dolge sezone. Za vsako smer ga prikažemo, ko so meritve za izbrane dni popolne. Neto odjem je razlika med prevzeto in oddano energijo v kWh.</p>
   <DetailDialog class="season-table" title="Tabela sezonskih podatkov" wide>  <div class="scroll"><table><thead><tr><th>Sezona</th><th>Odjem (kWh)</th><th>Oddaja (kWh)</th><th>Neto (kWh)</th><th>Na dan odjem / oddaja (kWh/dan)</th><th>Pokritost odjem / oddaja</th><th>Stanje</th></tr></thead><tbody>
    {#each result.seasons as s}{@const i=s.summary.series.find(v=>v.quantity==='energy'&&v.direction==='import')!.analysis}{@const e=s.summary.series.find(v=>v.quantity==='energy'&&v.direction==='export')!.analysis}
     <tr><th scope="row">{s.label}<small>Izbrani dnevi: {s.from}–{s.to}</small><small>Celotna sezona: {s.seasonFrom}–{s.seasonTo}</small><small>{s.selectedDays}/{s.seasonDays} koledarskih dni</small></th><td title={i.available.energyKwh??''}>{metricLabel(i.available.energyKwh)}</td><td title={e.available.energyKwh??''}>{metricLabel(e.available.energyKwh)}</td><td title={s.summary.energyBalance.available.netImportKwh??''}>{metricLabel(s.summary.energyBalance.available.netImportKwh)}<small>Na izbrani dan: {metricLabel(s.dailyAverage.netImportKwh)} kWh</small><small>{s.summary.energyBalance.matchedIntervals}/{s.summary.energyBalance.expectedIntervals} skupnih intervalov</small></td><td>{metricLabel(s.dailyAverage.importKwh)} / {metricLabel(s.dailyAverage.exportKwh)}</td><td>{i.coverage.usableIntervals}/{i.coverage.expectedIntervals}<br />{e.coverage.usableIntervals}/{e.coverage.expectedIntervals}<small>Izbrani del · pričakovani intervali za celotno sezono: {s.expectedSeasonIntervals}</small></td><td>{s.complete?'Celotna sezona s popolno pokritostjo':s.calendarPartial?'Izbran del sezone':'Nepopolni podatki'}{#if i.coverage.status!=='complete'||e.coverage.status!=='complete'}<small>Nekateri intervali manjkajo ali niso uporabni</small>{/if}{#if i.coverage.annotatedIntervals>0||e.coverage.annotatedIntervals>0}<small>Oznake kakovosti: {i.coverage.annotatedIntervals} / {e.coverage.annotatedIntervals}</small>{/if}</td></tr>
@@ -71,4 +110,12 @@
  .seasonal-overview{min-width:0}.hint{font-size:16px;line-height:1.7;color:var(--muted-foreground);margin:14px 0}.note{font-size:16px;line-height:1.7;background:var(--secondary);border-left:3px solid var(--text-accent);padding:14px 18px;margin:18px 0}form{display:flex;flex-wrap:wrap;gap:12px;align-items:end}label{display:grid;gap:7px;font-size:16px;color:var(--muted-foreground)}input{max-width:100%;width:140px;min-height:44px;background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px}form :global(button){min-height:44px}h3{font-size:16px;font-weight:550;margin:24px 0 16px}.tabs{display:flex;gap:8px;flex-wrap:wrap}.tabs button{font-size:16px;color:var(--muted-foreground);padding:10px 12px;min-height:44px;cursor:pointer;border-bottom:2px solid transparent}.tabs .chosen{border-color:var(--text-accent);color:var(--foreground)}.legend{display:flex;gap:24px;flex-wrap:wrap;margin:20px 0;font-size:16px}.legend span{display:flex;align-items:center;gap:8px}.legend i{width:16px;height:4px;background:var(--data-import)}.legend .export{background:var(--data-export)}.legend small{margin-left:auto;color:var(--muted-foreground)}.chart-scroll,.scroll{max-width:100%;overflow-x:auto}.chart{width:100%;min-width:600px}.chart :global(.lc-axis text){fill:var(--muted-foreground);font-family:'Geist Variable',sans-serif;stroke:none;stroke-width:0;font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}th,td{text-align:right;white-space:nowrap;padding:14px 12px;border-bottom:1px solid var(--border)}th{font-weight:500}th:first-child{text-align:left}td small,th small{display:block;color:var(--muted-foreground);font-size:14px;font-weight:400;white-space:normal}
 :global(.season-table){margin-top:24px;border-top:1px solid var(--border)}
 :global(.year-comparison){margin-top:32px}
+ .chart{min-width:0}
+ .season-selection{display:grid;gap:12px;padding:14px 0;border-top:1px solid var(--border)}
+ .season-selection label{max-width:16rem}
+ .season-selection select{min-height:44px;background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px;font:inherit}
+ .season-selection select:focus-visible{outline:2px solid var(--text-accent);outline-offset:3px}
+ .season-selection dl{display:flex;flex-wrap:wrap;gap:8px 28px}
+ .season-selection dt,.season-selection small{color:var(--muted-foreground)}
+ .season-selection dd{font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 </style>

@@ -14,6 +14,7 @@ export interface FilePreview {
 export interface SavedFile {
 	meterId: number;
 	readings: number;
+	lastImportedDate?: string | null;
 }
 
 async function submitFile<T>(path: string, file: File, signal: AbortSignal, confirmation?: string): Promise<T> {

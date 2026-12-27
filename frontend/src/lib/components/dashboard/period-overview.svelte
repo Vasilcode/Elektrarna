@@ -126,7 +126,7 @@
    <h2 id="period-chart-title">{mode==='energy'?'Odjem in oddaja':mode==='power'?'Moč odjema':'Razlika prevzem–oddaja'} skozi obdobje</h2>
    <div class="tabs" role="group" aria-label="Vsebina grafa">{#each [{key:'energy',label:'Energija · kWh'},{key:'power',label:'Moč · kW'},{key:'net',label:'Razlika · kWh'}].filter(t=>pro||t.key!=='power') as tab}<button class:chosen={mode===tab.key} aria-pressed={mode===tab.key} onclick={()=>mode=tab.key as typeof mode}>{tab.label}</button>{/each}</div>
    {#await chartModule()}<p>Pripravljam graf …</p>{:then {default:PeriodChart}}<PeriodChart {result} {mode} />{:catch}<p role="alert">Grafa ni mogoče naložiti. Rezultati so na voljo v tabeli.</p>{/await}
-   <p class="hint">Svetlejši stolpci pomenijo nepopolno pokritost. Vrzeli so manjkajoči podatki.</p>
+   <p class="hint">{mode==='net'?'Za razliko potrebujemo uporabni meritvi prevzema in oddaje v istem intervalu.':mode==='power'?'Vrzeli označujejo časovne skupine brez uporabnih podatkov o moči.':'Svetlejši stolpci označujejo delni seštevek. Izberite časovno skupino za podrobnosti.'}</p>
    <DetailDialog class="calculation-help" title="Kako berem te podatke?">  <p class="hint">Povzetke zaokrožimo na največ tri decimalna mesta. Neto odjem dobimo tako, da od prevzete energije odštejemo oddano. Upoštevamo intervale z uporabnimi meritvami v obeh smereh. Pozitivna vrednost pomeni, da ste več energije prevzeli, negativna pa, da ste je več oddali. Za celotno porabo objekta ali znesek v evrih potrebujemo dodatne podatke. {#if pro}Povprečna moč upošteva dejansko pokrito trajanje.{/if}</p></DetailDialog>
   </section>
   {/if}

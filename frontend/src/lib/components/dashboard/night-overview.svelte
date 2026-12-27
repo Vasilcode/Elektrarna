@@ -3,7 +3,7 @@
  const uid=$props.id();
  import {untrack} from 'svelte';
  import {getNightReport} from '#lib/api/client.js';
- import {metricLabel} from '#lib/charts/daily.js';
+ import {decimalLabel,metricLabel} from '#lib/charts/daily.js';
  import {countLabel} from '#lib/charts/overview.js';
  import {Button} from '#lib/components/ui/button/index.js';
  import type {NightReport,NightResult} from '#lib/types/energy.js';
@@ -14,7 +14,10 @@
  let report=$state.raw<NightReport|null>(null),loading=$state(false),error=$state(''),retry=$state(0);
  let startHour=$state(untrack(()=>initialStartHour)),endHour=$state(untrack(()=>initialEndHour)),appliedStart=$state(untrack(()=>initialStartHour)),appliedEnd=$state(untrack(()=>initialEndHour));
  let chartMode=$state<'energy'|'power'>('energy'),page=$state(0),allRows=$state(false);
+ let selectedDate=$state('');
  const pageSize=31;
+ const bandPadding=0.25;
+ const padding={top:16,right:14,bottom:40,left:58};
  const hour=(n:number)=>`${String(n).padStart(2,'0')}:00`;
  const date=(v:string)=>new Intl.DateTimeFormat('sl-SI',{timeZone:'UTC',day:'numeric',month:'numeric',year:'numeric'}).format(new Date(`${v}T12:00:00Z`));
  const shortDate=(v:string)=>new Intl.DateTimeFormat('sl-SI',{timeZone:'UTC',day:'numeric',month:'numeric'}).format(new Date(`${v}T12:00:00Z`));
@@ -25,6 +28,7 @@
  let rows=$derived(allRows?nights:nights.slice(0,12));
  let pages=$derived(Math.ceil((report?.nights.length??0)/pageSize));
  let data=$derived(nights.map((n,i)=>({x:String(i),night:n,first:chartMode==='energy'?n.import.energyKwh:n.import.averagePowerKw,second:chartMode==='energy'?n.export.energyKwh:n.export.averagePowerKw})));
+ let selected=$derived(data.find(item=>item.night.date===selectedDate)??data[0]);
  let maximum=$derived(Math.max(0,...data.flatMap(d=>[Number(d.first??0),Number(d.second??0)])));
  let ticks=$derived(data.filter((_,i)=>i%Math.max(1,Math.ceil(data.length/5))===0||i===data.length-1).map(d=>d.x));
  let unit=$derived(chartMode==='energy'?'kWh':'kW');
@@ -32,7 +36,7 @@
 
  $effect(()=>{
   const id=meterId,a=from,b=to,start=appliedStart,end=appliedEnd;void retry;
-  const controller=new AbortController();report=null;loading=true;error='';page=0;allRows=false;
+  const controller=new AbortController();report=null;loading=true;error='';page=0;allRows=false;selectedDate='';
   void getNightReport(id,a,b,start,end,fetch,controller.signal)
    .then(value=>{if(!controller.signal.aborted)report=value;})
    .catch((e:unknown)=>{if(!controller.signal.aborted)error=e instanceof Error?e.message:'Nočnega pregleda ni mogoče naložiti.';})
@@ -40,7 +44,18 @@
   return()=>controller.abort();
  });
  function apply(){appliedStart=startHour;appliedEnd=endHour;retry++;}
- function changePage(next:number){page=next;allRows=false;}
+ function changePage(next:number){page=next;allRows=false;selectedDate='';}
+ const exactValue=(value:string|null)=>value===null?'Ni uporabne meritve':`${decimalLabel(value)} ${unit}`;
+ function selectAt(event:PointerEvent){
+  if(!(event.currentTarget instanceof HTMLElement)||data.length<2)return;
+  const bounds=event.currentTarget.getBoundingClientRect();
+  const plotWidth=bounds.width-padding.left-padding.right;
+  if(plotWidth<=0)return;
+  const x=(event.clientX-bounds.left-padding.left)/plotWidth;
+  if(x<0||x>1)return;
+  const index=Math.round(x*(data.length+bandPadding)-(1+bandPadding)/2);
+  selectedDate=data[Math.max(0,Math.min(data.length-1,index))].night.date;
+ }
 </script>
 
 <div class="night-overview">
@@ -72,15 +87,19 @@
    </DetailDialog>
   </section>
   <div class="chart-heading"><h3>Primerjava nočnih oken</h3><label><span id={`${uid}-night-chart-label`}>Prikaz grafa</span><select aria-labelledby={`${uid}-night-chart-label`} bind:value={chartMode}><option value="energy">Energija · kWh</option><option value="power">Povprečna moč · kW</option></select></label></div>
-  <div class="legend"><span><i></i>Odjem</span><span><i class="export"></i>Oddaja</span><small>{unit}</small></div>
+  <div class="legend" aria-label="Legenda grafa">
+  <span><i aria-hidden="true"></i>Prevzem iz omrežja · {unit}</span>
+  <span><i class="export" aria-hidden="true"></i>Oddaja v omrežje · {unit}</span>
+ </div>
   {#if data.some(d=>d.first!==null||d.second!==null)}
-   <div class="chart" role="img" aria-label={`Nočni odjem in oddaja v ${unit}. Datumi označujejo začetek nočnega okna. Natančne vrednosti in pokritost so v tabeli spodaj.`}>
-    <ChartCore {data} x="x" y={(d:{first:string|null})=>d.first===null?null:Number(d.first)} xScale={scaleBand().padding(0.25)} xDomain={data.map(d=>d.x)} yDomain={[0,maximum>0?maximum*1.08:1]} yNice={false} height={280} motion="none" tooltipContext={false} padding={{top:16,right:14,bottom:40,left:58}}>
+   <div class="chart" role="img" aria-label={`Nočni prevzem in oddaja v ${unit}. Natančne vrednosti so na voljo ob izbirniku noči pod grafom.`} onpointerdown={selectAt} onpointermove={event=>{if(event.pointerType==='mouse')selectAt(event);}}>
+    <ChartCore {data} x="x" y={(d:{first:string|null})=>d.first===null?null:Number(d.first)} xScale={scaleBand().padding(bandPadding)} xDomain={data.map(d=>d.x)} yDomain={[0,maximum>0?maximum*1.08:1]} yNice={false} height={280} motion="none" tooltipContext={false} {padding}>
      {#snippet children({context})}<Svg>
       <Grid y={{stroke:'var(--border)',strokeWidth:0.6}} />
       {#each data as d (d.x)}{@const width=context.xScale.bandwidth?.()??0}{@const x=context.xScale(d.x)??0}
+       {#if selected?.x===d.x}<rect x={x} y={0} width={width} height={context.yScale(0)} fill="var(--foreground)" opacity="0.1"/>{/if}
        {#each [d.first,d.second] as value,j}{#if value!==null}{@const direction=j===0?'import':'export'}
-        <rect x={x+j*width/2} y={context.yScale(Number(value))} width={width/2} height={Math.max(Number(value)===0?1:0,context.yScale(0)-context.yScale(Number(value)))} fill={j===0?'var(--data-import)':'var(--data-export)'} opacity={complete(d.night,direction)?1:0.5}><title>{date(d.night.date)} · {j===0?'Odjem':'Oddaja'}: {metricLabel(value,6)} {unit}{complete(d.night,direction)?'':' · delno okno ali nepopolni podatki'}</title></rect>
+        <rect x={x+j*width/2} y={context.yScale(Number(value))} width={width/2} height={Math.max(Number(value)===0?1:0,context.yScale(0)-context.yScale(Number(value)))} fill={j===0?'var(--data-import)':'var(--data-export)'} opacity={complete(d.night,direction)?1:0.5}><title>{date(d.night.date)} · {j===0?'Prevzem':'Oddaja'}: {exactValue(value)}{complete(d.night,direction)?'':' · delno okno ali nepopolni podatki'}</title></rect>
        {/if}{/each}
       {/each}
       <Axis placement="left" ticks={4} format={n=>new Intl.NumberFormat('sl-SI',{maximumFractionDigits:2}).format(n)} tickMarks={false} tickLabelProps={{stroke:'none',strokeWidth:0,fontSize:14}} />
@@ -88,7 +107,23 @@
      </Svg>{/snippet}
     </ChartCore>
    </div>
-  {:else}<p class="empty">V teh nočnih oknih ni uporabnih meritev. Brez meritev vrednosti odjema ne poznamo.</p>{/if}
+  {:else}<p class="empty">V teh nočnih oknih ni uporabnih meritev.</p>{/if}
+  {#if selected}
+   <section class="night-selection" aria-label="Izbrana noč">
+    {#if data.length>1}
+     <label>Noč za podrobni pregled
+      <select value={selected.night.date} onchange={event=>selectedDate=event.currentTarget.value}>
+       {#each data as item (item.night.date)}<option value={item.night.date}>{date(item.night.date)}</option>{/each}
+      </select>
+     </label>
+    {/if}
+    <p>{fullTime(selected.night.startUtc)}–{fullTime(selected.night.endUtc)}{selected.night.calendarPartial?' · Del noči':''}</p>
+    <dl>
+     <div><dt>Prevzem iz omrežja</dt><dd>{exactValue(selected.first)}</dd><dd>{selected.night.import.usableIntervals} od {selected.night.import.expectedIntervals} intervalov</dd></div>
+     <div><dt>Oddaja v omrežje</dt><dd>{exactValue(selected.second)}</dd><dd>{selected.night.export.usableIntervals} od {selected.night.export.expectedIntervals} intervalov</dd></div>
+    </dl>
+   </section>
+  {/if}
   <p class="hint">Datum pod grafom pove, kdaj se je izbrani nočni interval začel. Svetlejši stolpec pomeni, da v izbrano obdobje spada le del noči ali da so meritve nepopolne. Pri primerjavi različno dolgih noči si oglejte tudi povprečno moč.</p>
   {#if pages>1}<nav class="night-pages" aria-label="Strani nočnega pregleda"><Button variant="outline" disabled={page===0} onclick={()=>changePage(page-1)}>Prejšnje noči</Button><span aria-live="polite">{page*pageSize+1}–{Math.min((page+1)*pageSize,report.nights.length)} od {report.nights.length} oken</span><Button variant="outline" disabled={page+1>=pages} onclick={()=>changePage(page+1)}>Naslednje noči</Button></nav>{/if}
   <DetailDialog class="night-table" title="Vrednosti in pokritost po nočeh" wide>
@@ -104,6 +139,13 @@
 </div>
 
 <style>
- .night-overview{min-width:0}.night-overview :global(button){min-height:44px}.hint,.scope{font-size:16px;line-height:1.75;color:var(--muted-foreground);margin:12px 0 20px}.scope strong{color:var(--foreground);font-weight:550}.night-settings{display:flex;flex-wrap:wrap;gap:14px;align-items:end;margin:24px 0}label{display:grid;gap:8px;font-size:14px;color:var(--muted-foreground)}select{min-height:44px;background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:4px;padding:10px 12px;font-size:16px;max-width:100%}.night-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;padding-block:22px;margin:24px 0}.night-metrics span{font-size:16px;color:var(--muted-foreground)}.night-metrics strong{display:block;font-size:28px;font-weight:550;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;margin-top:8px}.night-metrics small,.baseline-value small{font-size:16px;font-weight:400;color:var(--muted-foreground)}.night-metrics p{font-size:14px;line-height:1.7;color:var(--muted-foreground);margin-top:7px}.baseline{padding:22px;background:var(--secondary);border-left:3px solid var(--text-accent);margin:24px 0 36px}h3{font-size:16px;font-weight:550}.baseline-value{display:block;font-size:32px;font-weight:550;margin-top:12px;font-variant-numeric:tabular-nums}.baseline .hint:last-child{margin-bottom:0}.unavailable{font-size:16px;margin-top:14px;line-height:1.7}.note{font-size:16px;line-height:1.7;border-left:3px solid var(--text-accent);background:var(--secondary);padding:16px;margin-block:20px}.note p{margin-bottom:12px}.chart-heading{display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between}.legend{display:flex;gap:24px;align-items:center;font-size:16px;margin:24px 0 8px}.legend span{display:flex;gap:8px;align-items:center}.legend i{width:12px;height:4px;background:var(--data-import)}.legend .export{background:var(--data-export)}.legend small{margin-left:auto;color:var(--muted-foreground)}.chart{min-width:0;width:100%}.chart :global(.lc-axis text){fill:var(--muted-foreground);font-family:'Geist Variable',sans-serif;stroke:none;stroke-width:0;font-variant-numeric:tabular-nums}.night-pages{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:20px 0}.night-pages span{font-size:14px;color:var(--muted-foreground)}:global(.night-table){margin-top:32px}.scroll{max-width:100%;overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}th,td{text-align:right;white-space:nowrap;padding:14px 12px;border-bottom:1px solid var(--border)}th{font-weight:500;color:var(--muted-foreground)}th:first-child{text-align:left}td small,th small{display:block;font-size:14px;line-height:1.7;color:var(--muted-foreground)}.empty{font-size:16px;line-height:1.8;padding:24px 0}a{color:var(--text-accent);text-decoration:underline;text-underline-offset:3px}@media(max-width:600px){.night-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.night-metrics>div:last-child{grid-column:1/-1}.night-metrics strong{font-size:25px}.night-settings label{flex:1;min-width:120px}.night-settings :global(button){width:100%}.baseline{padding:16px}.chart-heading label{width:100%}.night-pages{justify-content:center}.night-pages span{order:3;flex-basis:100%;text-align:center}}
+ .night-selection{display:grid;gap:12px;border-top:1px solid var(--border);padding-block:16px}
+ .night-selection label{max-width:22rem}
+ .night-selection p,.night-selection dt,.night-selection dd:last-child{color:var(--muted-foreground)}
+ .night-selection dl{display:flex;flex-wrap:wrap;gap:14px 28px}
+ .night-selection dt,.night-selection dd{overflow-wrap:anywhere}
+ .night-selection dd{font-variant-numeric:tabular-nums}
+ .night-selection dd:nth-child(2){font-weight:600}
+ .night-overview{min-width:0}.night-overview :global(button){min-height:44px}.hint,.scope{font-size:16px;line-height:1.75;color:var(--muted-foreground);margin:12px 0 20px}.scope strong{color:var(--foreground);font-weight:550}.night-settings{display:flex;flex-wrap:wrap;gap:14px;align-items:end;margin:24px 0}label{display:grid;gap:8px;font-size:14px;color:var(--muted-foreground)}select{min-height:44px;background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:4px;padding:10px 12px;font-size:16px;max-width:100%}.night-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;padding-block:22px;margin:24px 0}.night-metrics span{font-size:16px;color:var(--muted-foreground)}.night-metrics strong{display:block;font-size:28px;font-weight:550;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;margin-top:8px}.night-metrics small,.baseline-value small{font-size:16px;font-weight:400;color:var(--muted-foreground)}.night-metrics p{font-size:14px;line-height:1.7;color:var(--muted-foreground);margin-top:7px}.baseline{padding:22px;background:var(--secondary);border-left:3px solid var(--text-accent);margin:24px 0 36px}h3{font-size:16px;font-weight:550}.baseline-value{display:block;font-size:32px;font-weight:550;margin-top:12px;font-variant-numeric:tabular-nums}.baseline .hint:last-child{margin-bottom:0}.unavailable{font-size:16px;margin-top:14px;line-height:1.7}.note{font-size:16px;line-height:1.7;border-left:3px solid var(--text-accent);background:var(--secondary);padding:16px;margin-block:20px}.note p{margin-bottom:12px}.chart-heading{display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between}.legend{display:flex;gap:24px;align-items:center;font-size:16px;margin:24px 0 8px}.legend span{display:flex;gap:8px;align-items:center}.legend i{width:12px;height:4px;background:var(--data-import)}.legend .export{background:var(--data-export)}.chart{min-width:0;width:100%;touch-action:pan-y}.chart :global(.lc-axis text){fill:var(--muted-foreground);font-family:'Geist Variable',sans-serif;stroke:none;stroke-width:0;font-variant-numeric:tabular-nums}.night-pages{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:20px 0}.night-pages span{font-size:14px;color:var(--muted-foreground)}:global(.night-table){margin-top:32px}.scroll{max-width:100%;overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}th,td{text-align:right;white-space:nowrap;padding:14px 12px;border-bottom:1px solid var(--border)}th{font-weight:500;color:var(--muted-foreground)}th:first-child{text-align:left}td small,th small{display:block;font-size:14px;line-height:1.7;color:var(--muted-foreground)}.empty{font-size:16px;line-height:1.8;padding:24px 0}a{color:var(--text-accent);text-decoration:underline;text-underline-offset:3px}@media(max-width:600px){.night-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.night-metrics>div:last-child{grid-column:1/-1}.night-metrics strong{font-size:25px}.night-settings label{flex:1;min-width:120px}.night-settings :global(button){width:100%}.baseline{padding:16px}.chart-heading label{width:100%}.night-pages{justify-content:center}.night-pages span{order:3;flex-basis:100%;text-align:center}}
 
 </style>

@@ -8,7 +8,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use chrono::Utc;
+use chrono::{NaiveDate, TimeDelta, Utc};
+use chrono_tz::Europe::Ljubljana;
 use serde::Serialize;
 use sqlx::MySqlPool;
 
@@ -44,6 +45,7 @@ struct Preview {
 struct Saved {
     meter_id: u32,
     readings: u32,
+    last_imported_date: Option<NaiveDate>,
 }
 
 enum Rejection {
@@ -200,8 +202,21 @@ async fn persist(pool: &MySqlPool, owner: &str, file: Parsed) -> Result<Saved, S
     ).bind(meter_id).bind(file.summary.from).bind(file.summary.to)
         .bind(file.summary.readings).bind(file.summary.to).execute(&mut *tx).await?;
     tx.commit().await?;
+    let last_imported_date = file
+        .readings
+        .iter()
+        .filter(|reading| reading.value >= 0)
+        .map(|reading| reading.utc)
+        .max()
+        .map(|end| {
+            (end - TimeDelta::seconds(1))
+                .and_utc()
+                .with_timezone(&Ljubljana)
+                .date_naive()
+        });
     Ok(Saved {
         meter_id,
         readings: file.summary.readings,
+        last_imported_date,
     })
 }

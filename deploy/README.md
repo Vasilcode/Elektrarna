@@ -46,3 +46,5 @@ docker compose --env-file .env.production -f compose.prod.yaml logs --tail 100 c
 ```
 
 Pred prihodnjimi posodobitvami shrani varnostno kopijo MySQL izven VPS-ja. Za posodobitev prevzemi nove spremembe veje in ponovi ukaz `up -d --build` z istima datotekama Compose in okolja.
+
+Obnovo kopije lahko preveriš v [lokalni vaji s sintetičnimi podatki](restore-rehearsal.md).

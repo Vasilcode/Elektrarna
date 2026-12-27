@@ -1,0 +1,236 @@
+{
+  "editable": false,
+  "refresh": "",
+  "schemaVersion": 41,
+  "tags": [
+    "pilot"
+  ],
+  "timezone": "Europe/Ljubljana",
+  "uid": "elektrarna-pilot-finance",
+  "title": "Vzorčni mesečni stroški · Elektrarna",
+  "time": {
+    "from": "2026-06-01T00:00:00.000Z",
+    "to": "2026-09-01T00:00:00.000Z"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "Kaj pomeni mesečni rezultat?",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Vzorčni podatki · brez DDV.** Strošek prevzema in vrednost oddaje izračuna Rust. Razlika je vrednost oddaje minus strošek prevzema. Pri mesecu brez potrjenega cenika ali s premalo meritvami je denarni znesek prazen."
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Strošek, vrednost oddaje in razlika po mesecih",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT time AS time, cost_cents / 100.0 AS \"Strošek prevzema\", revenue_cents / 100.0 AS \"Vrednost oddaje\", balance_cents / 100.0 AS \"Razlika\"\nFROM finance_preview WHERE meter = 'pilot-1' AND time >= $__timeFrom AND time < $__timeTo ORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyEUR",
+          "decimals": 2,
+          "noValue": "Ni izračuna",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "spanNulls": false,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Strošek prevzema"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Vrednost oddaje"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Razlika"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Mesečni zneski in stanje podatkov",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT time AS \"Mesec\", cost_cents / 100.0 AS \"Strošek prevzema\", revenue_cents / 100.0 AS \"Vrednost oddaje\", balance_cents / 100.0 AS \"Razlika\",\nCASE status WHEN 'ready' THEN 'Cenik potrjen' WHEN 'incomplete' THEN 'Manjkajo meritve' WHEN 'unconfirmed' THEN 'Cenik še ni potrjen' ELSE status END AS \"Stanje\"\nFROM finance_preview WHERE meter = 'pilot-1' AND time >= $__timeFrom AND time < $__timeTo ORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Ni izračuna"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Strošek prevzema"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Vrednost oddaje"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Razlika"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ],
+  "links": [
+    {
+      "type": "link",
+      "title": "Dnevni pregled",
+      "url": "/d/elektrarna-pilot-meter",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Primerjava s prejšnjim tednom",
+      "url": "/d/elektrarna-pilot-meter-history",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ]
+}

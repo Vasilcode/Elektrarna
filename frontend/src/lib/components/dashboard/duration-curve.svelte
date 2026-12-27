@@ -26,13 +26,17 @@
  });
 </script>
 <div class="duration-curve">
- <p class="hint">Pregled za {calendarLabel(from)}{#if from!==to}–{calendarLabel(to)}{/if}. Iz prevzete oziroma oddane energije v vsakem 15-minutnem intervalu izračunamo povprečno moč. Trenutna konica znotraj intervala je lahko višja.</p>
- <form onsubmit={e=>{e.preventDefault();applied=threshold.replace(',','.');retry+=1;}}><label>Analitični prag moči (kW)<input type="text" inputmode="decimal" required pattern={'[0-9]{1,22}([.,][0-9]{1,20})?'} bind:value={threshold} /></label><Button type="submit" disabled={loading}>Preveri čas nad pragom</Button></form>
+ <p class="hint">Pregled za {calendarLabel(from)}{#if from!==to}–{calendarLabel(to)}{/if}. Iz prevzete oziroma oddane energije v vsakem 15-minutnem intervalu izračunamo povprečno moč (kW). Trenutna konica znotraj intervala je lahko višja.</p>
+ <form onsubmit={e=>{e.preventDefault();applied=threshold.replace(',','.');retry+=1;}}><label>Analitični prag moči (kW)<input type="text" inputmode="decimal" required pattern={'[0-9]{1,22}([.,][0-9]{1,20})?'} bind:value={threshold} aria-describedby="threshold-hint" /></label><Button type="submit" disabled={loading}>Preveri čas nad pragom</Button></form>
  <p class="hint">Vnesite moč, ki vas zanima. Izračun pokaže, koliko časa je bila moč nad to mejo. Dogovorjena obračunska moč je določena ločeno.</p>
  {#if threshold.replace(',','.')!==applied}<p class="hint">Za izračun z novim pragom izberite »Preveri čas nad pragom«. Do takrat je prikazan rezultat za prejšnji prag.</p>{/if}
  <div aria-live="polite">{#if loading}<p class="note">Računam obremenitve in čas nad pragom …</p>{:else if error}<div class="note" role="alert"><p>{error}</p><Button variant="outline" onclick={()=>retry+=1}>Poskusi znova</Button></div>{/if}</div>
  {#if result&&selected}
-  <div class="directions" role="group" aria-label="Smer pregleda obremenitev"><button class:chosen={direction==='import'} aria-pressed={direction==='import'} onclick={()=>{direction='import';allPeaks=false;allRuns=false;}}>Iz omrežja</button><button class:chosen={direction==='export'} aria-pressed={direction==='export'} onclick={()=>{direction='export';allPeaks=false;allRuns=false;}}>V omrežje</button></div>
+  <div class="directions" role="group" aria-label="Smer pregleda obremenitev">
+   <button type="button" class:chosen={direction==='import'} aria-pressed={direction==='import'} onclick={()=>{direction='import';allPeaks=false;allRuns=false;}}>Iz omrežja</button>
+   <button type="button" class:chosen={direction==='export'} aria-pressed={direction==='export'} onclick={()=>{direction='export';allPeaks=false;allRuns=false;}}>V omrežje</button>
+  </div>
+  <p class="hint">Prikazana smer: <strong>{direction==='import'?'prevzem iz omrežja':'oddaja v omrežje'}</strong>. Referenčni prag: <strong>{decimalLabel(selected.threshold.powerKw)} kW</strong> (čas nad pragom = strogo &gt; prag).</p>
   {#if selected.analysis.coverage.status!=='complete'||selected.analysis.coverage.invalidReadings>0}<p class="note">Uporabni intervali: {selected.analysis.coverage.usableIntervals} od {selected.analysis.coverage.expectedIntervals} ({metricLabel(selected.analysis.coverage.usablePercent,2)} %). Manjkajoč, podvojen ali neveljaven odčitek prekine zaporedje meritev. Največjo obremenitev in čas nad pragom izračunamo samo iz uporabnih intervalov.</p>{/if}
   {#if selected.analysis.coverage.annotatedIntervals>0}<p class="hint">V izračun vključujemo tudi uporabne meritve z oznako kakovosti ({countLabel(selected.analysis.coverage.annotatedIntervals, 'interval')}). Pomen oznak še ni potrjen. Tudi označena meritev je lahko veljavna.</p>{/if}
   <dl class="load-summary">

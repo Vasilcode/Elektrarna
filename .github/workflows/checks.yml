@@ -1,0 +1,75 @@
+name: Application checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run test:api
+      - run: npm run build
+        env:
+          BUILD_TARGET: node
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_DATABASE: elektrarna_moj_elektro_test
+          MYSQL_USER: elektrarna_ci
+          MYSQL_PASSWORD: ci-test-password
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.93.1 --profile minimal
+      - run: cargo +1.93.1 test --locked --all-targets
+      - run: cargo +1.93.1 test --locked --bin backend owner_can_import_refresh_and_export_while_other_accounts_are_denied -- --ignored
+        env:
+          BESOLAR_MOJ_ELEKTRO_TEST_URL: mysql://elektrarna_ci:ci-test-password@127.0.0.1:${{ job.services.mysql.ports[3306] }}/elektrarna_moj_elektro_test
+      - name: Create isolated report test schema
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root' <<'SQL'
+          CREATE DATABASE elektrarna_report_bundle_test;
+          GRANT ALL PRIVILEGES ON elektrarna_report_bundle_test.* TO 'elektrarna_ci'@'%';
+          SQL
+      - run: cargo +1.93.1 test --locked --bin backend prepared_report_exports_across_connections_and_enforces_scope_and_expiry -- --ignored
+        env:
+          BESOLAR_REPORT_BUNDLE_TEST_URL: mysql://elektrarna_ci:ci-test-password@127.0.0.1:${{ job.services.mysql.ports[3306] }}/elektrarna_report_bundle_test

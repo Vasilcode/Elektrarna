@@ -196,7 +196,7 @@ export async function getDailyMeasurements(
 }
 
 
-function calendarDate(value:unknown):value is string {
+export function calendarDate(value:unknown):value is string {
 	return typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && value>='1000-01-01' && value<='9999-12-30'
 		&& Number.isFinite(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0,10)===value;
 }
@@ -359,9 +359,10 @@ export async function getSeasonalAnalytics(meterId:number,from:string,to:string,
  return d as unknown as import('#lib/types/energy.js').SeasonalAnalytics;
 }
 
+const validPrice = (value: string) => /^0*\d{1,6}(?:\.\d{1,6})?$/.test(value);
+
 export async function getEnergyFinance(meterId:number,from:string,to:string,importPrice:string,exportPrice:string,confirmed:boolean,fetcher:Fetcher=fetch,signal?:AbortSignal):Promise<import('#lib/types/energy.js').EnergyFinance>{
- const rate=(v:string)=>/^\d{1,6}(?:\.\d{1,6})?$/.test(v);
- if(!Number.isInteger(meterId)||meterId<1||meterId>4294967295||!calendarDate(from)||!calendarDate(to)||to<from||(Date.parse(to)-Date.parse(from))/86400000+1>1096||!rate(importPrice)||!rate(exportPrice)||!confirmed)throw new ApiError('Vnesite obe enotni ceni brez DDV in potrdite, da veljata za celotno obdobje.');
+ if(!Number.isInteger(meterId)||meterId<1||meterId>4294967295||!calendarDate(from)||!calendarDate(to)||to<from||(Date.parse(to)-Date.parse(from))/86400000+1>1096||!validPrice(importPrice)||!validPrice(exportPrice)||!confirmed)throw new ApiError('Vnesite obe enotni ceni brez DDV in potrdite, da veljata za celotno obdobje.');
  const d=await request(`/api/meters/${meterId}/finance`,fetcher,signal,{from,to,model:'separateEnergy',priceBasis:'excludingVat',importPriceEurKwh:importPrice,exportPriceEurKwh:exportPrice,flatPricesConfirmed:true});
  const bad=()=>new ApiError('Finančni pregled nima pričakovane oblike.');
  const norm=(s:string)=>{const [w,f='']=s.split('.');return (w.replace(/^0+(?=\d)/,'')||'0')+(f.replace(/0+$/,'')?'.'+f.replace(/0+$/,''):'');};
@@ -384,7 +385,7 @@ export async function getFinanceReport(meterId:number,input:import('#lib/types/e
  const nextDate=(v:string)=>{const d=new Date(`${v}T00:00:00Z`);d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);};
  if(!Number.isInteger(meterId)||meterId<1||meterId>4294967295||!calendarDate(input.from)||!calendarDate(input.to)||input.to<input.from||(Date.parse(input.to)-Date.parse(input.from))/86400000+1>1096||!['separateEnergy','periodNetting'].includes(input.model)||input.priceBasis!=='excludingVat'||!input.pricesConfirmed||!Array.isArray(input.pricePeriods)||!input.pricePeriods.length||input.pricePeriods.length>48||input.model==='periodNetting'&&(!input.billingPeriodConfirmed||input.pricePeriods.length!==1))throw badInput();
  let next=input.from;
- for(const p of input.pricePeriods){if(!calendarDate(p.from)||!calendarDate(p.to)||p.from!==next||p.to<p.from||p.to>input.to||!/^\d{1,6}(?:\.\d{1,6})?$/.test(p.importPriceEurKwh)||!/^\d{1,6}(?:\.\d{1,6})?$/.test(p.exportPriceEurKwh))throw badInput();next=nextDate(p.to);}
+ for(const p of input.pricePeriods){if(!calendarDate(p.from)||!calendarDate(p.to)||p.from!==next||p.to<p.from||p.to>input.to||!validPrice(p.importPriceEurKwh)||!validPrice(p.exportPriceEurKwh))throw badInput();next=nextDate(p.to);}
  if(input.pricePeriods.at(-1)?.to!==input.to)throw badInput();
  const d=await request(`/api/meters/${meterId}/finance-report`,fetcher,signal,{...input});const bad=()=>new ApiError('Finančni pregled nima pričakovane oblike.');
  const count=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
@@ -649,9 +650,21 @@ export async function exportIntervalCsv(meterId:number,from:string,to:string,ser
  return downloadResponse(`/api/meters/${meterId}/interval-export?${new URLSearchParams({from,to,series})}`,fetcher,signal);
 }
 
+const liteReportSections = ['quality', 'night', 'patterns', 'insights', 'duration'] as const;
+const proReportSections = [...liteReportSections,'heatmap','profile','seasons','comparison','seasonComparison','finance'] as const;
+
 export async function prepareEnergyReport(meterId:number,input:import('#lib/types/energy.js').ReportPreparation,fetcher:Fetcher=fetch,signal?:AbortSignal):Promise<import('#lib/types/energy.js').SignedReport>{
  const {from,to,grouping,analysisFrom,analysisTo,detailDate}=input;
  if(!Number.isInteger(meterId)||meterId<1||meterId>4294967295||!calendarDate(from)||!calendarDate(to)||to<from||(Date.parse(to)-Date.parse(from))/86400000>=1096||!['month','year'].includes(grouping)||!['lite','pro'].includes(input.profile)||!calendarDate(analysisFrom)||!calendarDate(analysisTo)||analysisFrom<from||analysisTo>to||analysisTo<analysisFrom||(Date.parse(analysisTo)-Date.parse(analysisFrom))/86400000>=31||!calendarDate(detailDate)||detailDate<analysisFrom||detailDate>analysisTo||!/^\d{1,22}(?:\.\d{1,20})?$/.test(input.thresholdKw)||![input.startHour,input.endHour].every(h=>Number.isInteger(h)&&h>=0&&h<=23)||input.startHour===input.endHour)throw new ApiError('Preverite obdobje poročila, največ 31 dni podrobnih analiz, izbrani dan, prag in nočno okno.');
+ const {sections} = input;
+ if (sections !== undefined) {
+  const allowed: readonly string[] = input.profile === 'lite' ? liteReportSections : proReportSections;
+  if (!Array.isArray(sections) || sections.length > allowed.length || new Set(sections).size !== sections.length
+   || sections.some(section => !allowed.includes(section))) throw new ApiError('Preverite izbrane odseke poročila.');
+  if (sections.includes('comparison') && (!input.comparisonFrom || !input.comparisonTo)) throw new ApiError('Izberite primerjalno obdobje.');
+  if (sections.includes('seasonComparison') && !input.seasonComparison) throw new ApiError('Izberite letni čas in leti za primerjavo.');
+  if (sections.includes('finance') && !input.finance) throw new ApiError('Za finančni pregled potrdite cenik in način obračuna.');
+ }
  if(Boolean(input.comparisonFrom)!==Boolean(input.comparisonTo)||input.profile==='lite'&&(input.finance||input.comparisonFrom||input.comparisonTo||input.seasonComparison))throw new ApiError('Primerjava in potrjeni cenik sodita v poročilo Pro.');
  if(input.comparisonFrom&&input.comparisonTo&&(!calendarDate(input.comparisonFrom)||!calendarDate(input.comparisonTo)||input.comparisonTo<input.comparisonFrom||(Date.parse(input.comparisonTo)-Date.parse(input.comparisonFrom))/86400000>=1096))throw new ApiError('Primerjalno obdobje ni veljavno.');
  if(input.finance&&(input.finance.from!==from||input.finance.to!==to||!input.finance.pricesConfirmed))throw new ApiError('Cenik mora biti potrjen za isto obdobje kot poročilo.');

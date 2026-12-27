@@ -1,7 +1,7 @@
 <script lang="ts">
+	import { ArrowLeft } from '@lucide/svelte';
 	import type { PageProps } from './$types';
-	import BrandLogo from '#lib/components/brand/brand-logo.svelte';
-	import ThemeToggle from '#lib/components/theme/theme-toggle.svelte';
+	import StandaloneHeader from '#lib/components/navigation/standalone-header.svelte';
 	import { Button, buttonVariants } from '#lib/components/ui/button/index.js';
 	import { calendarLabel, countLabel } from '#lib/charts/overview.js';
 	import { decimalLabel } from '#lib/charts/daily.js';
@@ -32,13 +32,10 @@
 </svelte:head>
 
 <div class="data-page">
-	<header>
-		<a href="/" aria-label="elektrarna.si – nazaj na pregled"><BrandLogo /></a>
-		<ThemeToggle />
-	</header>
+	<StandaloneHeader />
 
 	<main>
-		<a class="text-link" href="/profil#dodaj-podatke">← Nazaj na dodajanje podatkov</a>
+		<a class="back text-link" href="/podatki"><ArrowLeft size={18} aria-hidden="true" /> Nazaj na dodajanje podatkov</a>
 		<h1>Računi za elektriko</h1>
 		<p class="intro">Prepišite podatke z računa in spremljajte stroške po obračunskih obdobjih.</p>
 
@@ -140,11 +137,11 @@
 </div>
 
 <style>
-	.data-page { max-width: 1080px; margin: auto; padding: 0 clamp(16px, 4vw, 28px); }
-	header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 24px 0; border-bottom: 1px solid var(--border); }
-	header a { display: block; width: 190px; max-width: 55%; }
-	main { max-width: 760px; margin: 34px auto 72px; }
-	h1 { margin: 18px 0 8px; font-size: clamp(29px, 6vw, 40px); line-height: 1.15; font-weight: 580; }
+	.data-page { max-width: 1080px; margin: auto; padding-inline: var(--standalone-gutter); }
+	main { max-width: 760px; margin: var(--standalone-main-spacing) auto 64px; }
+	.back { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+	.back :global(svg) { flex-shrink: 0; }
+	h1 { margin: 8px 0 12px; font-size: clamp(29px, 6vw, 40px); line-height: 1.15; font-weight: 580; }
 	h2 { font-size: 23px; font-weight: 580; margin-bottom: 10px; }
 	h3 { font-weight: 580; }
 	p, label, input, h3 { font-size: 16px; line-height: 1.6; }

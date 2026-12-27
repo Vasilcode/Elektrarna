@@ -1,8 +1,8 @@
 <script lang="ts">
+	import { ArrowLeft } from '@lucide/svelte';
 	import { onDestroy, tick } from 'svelte';
 	import type { PageProps } from './$types';
-	import BrandLogo from '#lib/components/brand/brand-logo.svelte';
-	import ThemeToggle from '#lib/components/theme/theme-toggle.svelte';
+	import StandaloneHeader from '#lib/components/navigation/standalone-header.svelte';
 	import { Button, buttonVariants } from '#lib/components/ui/button/index.js';
 	import { calendarLabel } from '#lib/charts/overview.js';
 	import {
@@ -39,15 +39,15 @@
 	async function submit(action: 'preview' | 'import') {
 		if (!file || busy || (action === 'import' && !preview)) return;
 		const selectedFile = file;
-		const confirmation = preview?.confirmation;
+		const confirmedPreview = preview;
 		controller = new AbortController();
 		const { signal } = controller;
 		busy = action;
 		message = '';
 		if (action === 'preview') saved = undefined;
 		try {
-			if (action === 'import' && confirmation) {
-				saved = await importFile(selectedFile, confirmation, signal);
+			if (action === 'import' && confirmedPreview) {
+				saved = await importFile(selectedFile, confirmedPreview.confirmation, signal);
 				preview = undefined;
 			} else {
 				preview = await previewFile(selectedFile, signal);
@@ -72,13 +72,10 @@
 </svelte:head>
 
 <div class="data-page">
-	<header>
-		<a href="/" aria-label="elektrarna.si – nazaj na pregled"><BrandLogo /></a>
-		<ThemeToggle />
-	</header>
+	<StandaloneHeader />
 
 	<main>
-		<a class="text-link" href="/profil#dodaj-podatke">← Nazaj na dodajanje podatkov</a>
+		<a class="back text-link" href="/podatki"><ArrowLeft size={18} aria-hidden="true" /> Nazaj na dodajanje podatkov</a>
 		<h1>Naloži datoteko z meritvami</h1>
 		<p class="intro">Za uvoz iz datoteke potrebujete izvoz CSV iz Moj Elektro. Uvoz lahko pripravite brez žetona.</p>
 
@@ -152,7 +149,10 @@
 				<section aria-labelledby="saved-title">
 					<h2 id="saved-title" tabindex="-1">Meritve so shranjene</h2>
 					<p>Uvoženi odčitki: {number.format(saved.readings)}.</p>
-					<a class={buttonVariants()} href={`/?meter=${saved.meterId}`}>Odpri dnevni pregled</a>
+					<a class={buttonVariants()} href={`/?${new URLSearchParams({
+						meter: String(saved.meterId),
+						...(saved.lastImportedDate ? { date: saved.lastImportedDate } : {})
+					})}`}>Odpri dnevni pregled</a>
 				</section>
 			{/if}
 		{/if}
@@ -160,11 +160,11 @@
 </div>
 
 <style>
-	.data-page { max-width: 1080px; margin: auto; padding: 0 clamp(16px, 4vw, 28px); }
-	header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 24px 0; border-bottom: 1px solid var(--border); }
-	header a { display: block; width: 190px; max-width: 55%; }
-	main { max-width: 760px; margin: 34px auto 72px; }
-	h1 { margin: 18px 0 8px; font-size: clamp(29px, 6vw, 40px); line-height: 1.15; font-weight: 580; }
+	.data-page { max-width: 1080px; margin: auto; padding-inline: var(--standalone-gutter); }
+	main { max-width: 760px; margin: var(--standalone-main-spacing) auto 64px; }
+	.back { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+	.back :global(svg) { flex-shrink: 0; }
+	h1 { margin: 8px 0 12px; font-size: clamp(29px, 6vw, 40px); line-height: 1.15; font-weight: 580; }
 	h2 { font-size: 23px; font-weight: 580; margin-bottom: 10px; }
 	p, li, label, dd, dt, td, th { font-size: 16px; line-height: 1.6; }
 	p + p { margin-top: 8px; }

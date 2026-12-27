@@ -1,0 +1,614 @@
+{
+  "uid": "elektrarna-pilot-meter",
+  "title": "Dnevni pregled elektrike · lokalni pilot",
+  "description": "Dnevni pregled sintetičnih 15-minutnih meritev. Izberite dan v časovnem pasu Europe/Ljubljana. Grafi ob kazalcu kažejo začetek istega intervala.",
+  "schemaVersion": 41,
+  "editable": false,
+  "tags": [
+    "pilot"
+  ],
+  "timezone": "Europe/Ljubljana",
+  "time": {
+    "from": "2026-06-17T22:00:00.000Z",
+    "to": "2026-06-18T22:00:00.000Z"
+  },
+  "refresh": "",
+  "panels": [
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Prevzeto iz omrežja",
+      "description": "Seštevek uporabnih meritev prevzema v izbranem obdobju. Pokritost obeh smeri je prikazana posebej.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end), interval_import AS (SELECT e.interval_end, MAX(CASE WHEN m.series = 'import' AND m.quality_state IN ('usable', 'annotated') THEN m.value_approx END) AS value FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end) SELECT SUM(value) AS \"Prevzem\" FROM interval_import"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "decimals": 3,
+          "noValue": "Ni veljavnih meritev"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Oddano v omrežje",
+      "description": "Seštevek uporabnih meritev oddaje v izbranem obdobju. Veljavna ničla je vključena v seštevek.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 5,
+        "y": 0,
+        "w": 5,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end), interval_export AS (SELECT e.interval_end, MAX(CASE WHEN m.series = 'export' AND m.quality_state IN ('usable', 'annotated') THEN m.value_approx END) AS value FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end) SELECT SUM(value) AS \"Oddaja\" FROM interval_export"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "decimals": 3,
+          "noValue": "Ni veljavnih meritev"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Najvišja 15-minutna povprečna moč",
+      "description": "Najvišja vrednost med uporabnimi meritvami moči in začetek pripadajočega intervala. Pri izenačenju je prikazan najzgodnejši interval.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 10,
+        "y": 0,
+        "w": 9,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end), interval_power AS (SELECT e.interval_end, MAX(CASE WHEN m.series = 'power' AND m.quality_state IN ('usable', 'annotated') THEN m.value_approx END) AS value FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end), peak AS (SELECT value, interval_end FROM interval_power WHERE value IS NOT NULL ORDER BY value DESC, interval_end ASC LIMIT 1) SELECT MAX(value) AS \"Konica\", EXTRACT(EPOCH FROM (MAX(interval_end) - INTERVAL '15 minutes')) * 1000 AS \"Začetek intervala\" FROM peak"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatt",
+          "decimals": 3,
+          "noValue": "Ni veljavnih meritev"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Začetek intervala"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Pokritost meritev energije",
+      "description": "Delež pričakovanih 15-minutnih intervalov z uporabno meritvijo v obeh smereh.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end), interval_quality AS (SELECT e.interval_end, MAX(CASE WHEN m.series = 'import' AND m.quality_state IN ('usable', 'annotated') THEN 1 ELSE 0 END) AS import_ok, MAX(CASE WHEN m.series = 'export' AND m.quality_state IN ('usable', 'annotated') THEN 1 ELSE 0 END) AS export_ok FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end) SELECT CASE WHEN COUNT(*) = 0 THEN NULL ELSE 100.0 * SUM(CASE WHEN import_ok = 1 AND export_ok = 1 THEN 1 ELSE 0 END) / COUNT(*) END AS \"Pokritost\" FROM interval_quality"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 2,
+          "noValue": "Ni intervalov"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Prevzem iz omrežja (kWh)",
+      "description": "Stolpci se začnejo na začetku 15-minutnega intervala. Prazno mesto pomeni, da za interval ni uporabne meritve.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end) SELECT e.interval_end - INTERVAL '15 minutes' AS time, MAX(CASE WHEN m.series = 'import' AND m.quality_state IN ('usable', 'annotated') THEN m.value_approx END) AS \"Prevzem\" FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end ORDER BY time"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none",
+          "hideZeros": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "min": 0,
+          "decimals": 3,
+          "noValue": "Ni meritve",
+          "custom": {
+            "drawStyle": "bars",
+            "barAlignment": 1,
+            "barWidthFactor": 0.94,
+            "fillOpacity": 75,
+            "lineWidth": 0,
+            "showPoints": "always",
+            "pointSize": 2,
+            "axisLabel": "kWh na 15 minut",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prevzem"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#536F2F"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Oddaja v omrežje (kWh)",
+      "description": "Stolpci se začnejo na začetku 15-minutnega intervala. Prazno mesto pomeni, da za interval ni uporabne meritve.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end) SELECT e.interval_end - INTERVAL '15 minutes' AS time, MAX(CASE WHEN m.series = 'export' AND m.quality_state IN ('usable', 'annotated') THEN m.value_approx END) AS \"Oddaja\" FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end ORDER BY time"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none",
+          "hideZeros": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "min": 0,
+          "decimals": 3,
+          "noValue": "Ni meritve",
+          "custom": {
+            "drawStyle": "bars",
+            "barAlignment": 1,
+            "barWidthFactor": 0.94,
+            "fillOpacity": 75,
+            "lineWidth": 0,
+            "showPoints": "always",
+            "pointSize": 2,
+            "axisLabel": "kWh na 15 minut",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Oddaja"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#3689BF"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Povprečna moč odjema (kW)",
+      "description": "Črta prikazuje povprečno moč v posameznem 15-minutnem intervalu. Meritev, ki manjka ali je neveljavna, prekine črto.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end), interval_power AS (SELECT e.interval_end, MAX(CASE WHEN m.series = 'power' AND m.quality_state IN ('usable', 'annotated') THEN m.value_approx END) AS value FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end) SELECT interval_end - INTERVAL '15 minutes' AS time, value AS \"Povprečna moč\" FROM interval_power UNION ALL SELECT interval_end - INTERVAL '1 millisecond' AS time, value AS \"Povprečna moč\" FROM interval_power ORDER BY time"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none",
+          "hideZeros": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatt",
+          "min": 0,
+          "decimals": 3,
+          "noValue": "Ni meritve",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#536F2F"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "axisLabel": "Povprečna moč (kW)",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "state-timeline",
+      "title": "Pokritost in kakovost meritev",
+      "description": "Uporabna meritev z oznako kakovosti ostane vključena v graf. Manjkajoči in neveljavni odčitki imajo ločeni stanji.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end) SELECT e.interval_end - INTERVAL '15 minutes' AS time, COALESCE(MAX(CASE WHEN m.series = 'import' THEN m.quality_state END), 'missing') AS \"Prevzem\", COALESCE(MAX(CASE WHEN m.series = 'export' THEN m.quality_state END), 'missing') AS \"Oddaja\", COALESCE(MAX(CASE WHEN m.series = 'power' THEN m.quality_state END), 'missing') AS \"Moč\" FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end ORDER BY time"
+        }
+      ],
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "rowHeight": 0.78,
+        "alignValue": "center",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#727780"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "usable": {
+                  "text": "Uporabna",
+                  "color": "#536F2F",
+                  "index": 0
+                },
+                "annotated": {
+                  "text": "Označena",
+                  "color": "#AD791E",
+                  "index": 1
+                },
+                "invalid": {
+                  "text": "Neveljavna",
+                  "color": "#C44740",
+                  "index": 2
+                },
+                "missing": {
+                  "text": "Manjka",
+                  "color": "#727780",
+                  "index": 3
+                }
+              }
+            }
+          ],
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 90
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Odčitki po 15-minutnih intervalih",
+      "description": "Natančne decimalne vrednosti sintetičnih meritev. Prazna celica pomeni, da za interval ni uporabne meritve.",
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 9
+      },
+      "datasource": {
+        "type": "influxdb",
+        "uid": "elektrarna-influx-pilot"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "elektrarna-influx-pilot"
+          },
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH expected AS (SELECT UNNEST(generate_series(date_bin(INTERVAL '15 minutes', $__timeFrom), CASE WHEN $__timeTo <= $__timeFrom + INTERVAL '25 hours' THEN $__timeTo END, INTERVAL '15 minutes')) AS interval_end) SELECT EXTRACT(EPOCH FROM (e.interval_end - INTERVAL '15 minutes')) * 1000 AS \"Začetek intervala\", EXTRACT(EPOCH FROM e.interval_end) * 1000 AS \"Konec intervala\", MAX(CASE WHEN m.series = 'import' AND m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END) AS \"Prevzem (kWh)\", MAX(CASE WHEN m.series = 'export' AND m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END) AS \"Oddaja (kWh)\", MAX(CASE WHEN m.series = 'power' AND m.quality_state IN ('usable', 'annotated') THEN m.value_decimal END) AS \"Moč (kW)\" FROM expected e LEFT JOIN meter_intervals m ON m.time = e.interval_end AND m.meter = 'pilot-1' AND m.time > $__timeFrom AND m.time <= $__timeTo WHERE e.interval_end > $__timeFrom GROUP BY e.interval_end ORDER BY e.interval_end"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Ni uporabne meritve"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Začetek intervala"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Konec intervala"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ],
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "link",
+      "title": "Primerjava s prejšnjim tednom",
+      "url": "/d/elektrarna-pilot-meter-history",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Vzorčni mesečni stroški",
+      "url": "/d/elektrarna-pilot-finance",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ]
+}

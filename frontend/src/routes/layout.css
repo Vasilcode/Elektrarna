@@ -6,6 +6,8 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+ --standalone-gutter: clamp(16px, 4vw, 28px);
+ --standalone-main-spacing: clamp(16px, 3vw, 32px);
  --brand-forest: #243C2F;
  --brand-olive: #536F2F;
  --brand-sage: #5E6B60;

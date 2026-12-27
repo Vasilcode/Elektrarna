@@ -8,7 +8,46 @@ if [ ! -f backend/.env ]; then
 fi
 
 compose() {
+  if [ -f backend/.env.storage ]; then
+    docker compose --env-file backend/.env --env-file backend/.env.storage "$@"
+    return
+  fi
   docker compose --env-file backend/.env "$@"
+}
+
+storage() {
+  command -v jq >/dev/null 2>&1 || { echo 'Za nastavitev shramb namesti jq.' >&2; exit 1; }
+  umask 077
+  if [ ! -f backend/.env.storage ]; then
+    postgres_password=$(openssl rand -hex 24)
+    grafana_password=$(openssl rand -hex 24)
+    printf 'POSTGRES_PASSWORD=%s\nGRAFANA_ADMIN_PASSWORD=%s\n' "$postgres_password" "$grafana_password" > backend/.env.storage
+  fi
+
+  compose up -d --wait --wait-timeout 90 postgres influxdb
+  operator=$(sed -n 's/^INFLUX_PILOT_TOKEN=//p' backend/.env.storage)
+  attempts=0
+  while [ "$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:18181/health)" = "000" ]; do
+    attempts=$((attempts + 1))
+    [ "$attempts" -lt 30 ] || { echo 'InfluxDB se ni odzval.' >&2; exit 1; }
+    sleep 1
+  done
+  if [ -z "$operator" ]; then
+    operator=$(compose exec -T influxdb influxdb3 create token --admin --format json | jq -er .token)
+    printf 'INFLUX_PILOT_TOKEN=%s\n' "$operator" >> backend/.env.storage
+  fi
+  databases=$(compose exec -T -e INFLUXDB3_AUTH_TOKEN="$operator" influxdb influxdb3 show databases --format json)
+  for database in elektrarna_pilot elektrarna_measurements; do
+    if ! printf '%s\n' "$databases" |
+      jq -e --arg name "$database" 'any(.[]; .["iox::database"] == $name or .name == $name)' >/dev/null; then
+      compose exec -T -e INFLUXDB3_AUTH_TOKEN="$operator" influxdb influxdb3 create database "$database"
+    fi
+  done
+  if ! grep -q '^GRAFANA_INFLUX_TOKEN=' backend/.env.storage; then
+    grafana_token=$(compose exec -T -e INFLUXDB3_AUTH_TOKEN="$operator" influxdb influxdb3 create token --admin --name grafana-dev --format json | jq -er .token)
+    printf 'GRAFANA_INFLUX_TOKEN=%s\n' "$grafana_token" >> backend/.env.storage
+  fi
+  compose up -d grafana
 }
 
 start() {
@@ -36,7 +75,8 @@ start() {
 case "${1:-help}" in
   be|backend) start backend ;;
   fe|frontend) start frontend ;;
-  up) start ;;
+  up) storage; start ;;
+  storage) storage ;;
   stop) compose stop ;;
   status) compose ps ;;
   logs) compose logs --tail 100 -f "${2:-backend}" ;;
@@ -44,7 +84,7 @@ case "${1:-help}" in
   migrate) compose run --rm --no-deps backend cargo run --locked -- migrate ;;
   pdf) shift; compose exec -T backend ironpress "$@" ;;
   *)
-    echo 'Uporaba: ./dev be | fe | up | stop | status | logs [backend|frontend|mysql] | migrate | audit | pdf [argumenti]'
+    echo 'Uporaba: ./dev be | fe | up | storage | stop | status | logs [storitev] | migrate | audit | pdf [argumenti]'
     echo 'Frontend: http://localhost:5180  Backend: http://localhost:3001'
     echo 'FE spremembe se osvežujejo samodejno. Po Rust spremembah ponovi ./dev be.'
     ;;

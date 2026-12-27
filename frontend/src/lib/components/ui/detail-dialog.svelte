@@ -71,18 +71,16 @@
   border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
  }
+ dialog[open] { display: flex; flex-direction: column; }
  dialog.wide { width: min(72rem, calc(100vw - 32px)); }
  dialog::backdrop { background: rgb(0 0 0 / 0.55); }
  header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
-  gap: 12px 20px;
-  align-items: flex-start;
+  flex: none;
+  gap: 8px 16px;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   background: var(--background);
@@ -90,11 +88,17 @@
  }
  header h2 { font-size: 24px; font-weight: 550; line-height: 1.4; overflow-wrap: anywhere; }
  header :global(button) { min-height: 44px; }
- .detail-content { padding: 0 24px 24px; min-width: 0; }
+ .detail-content {
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 24px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+ }
  @media (max-width: 600px) {
   dialog, dialog.wide { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
   header { padding: 16px 16px 12px; }
   header h2 { font-size: 20px; }
-  .detail-content { padding: 0 16px 16px; }
+  .detail-content { padding: 4px 16px 16px; }
  }
 </style>

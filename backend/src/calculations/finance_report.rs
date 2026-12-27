@@ -195,7 +195,18 @@ impl Acc {
         let i = read(&d.import_kwh, c.import_intervals, false)?;
         let e = read(&d.export_kwh, c.export_intervals, false)?;
         let n = read(&d.net_kwh, c.matched_intervals, true)?;
-        if c.matched_intervals == c.expected_intervals && n != &i - &e {
+        let available_net = &i - &e;
+        let minimum_net = if c.matched_intervals == c.import_intervals {
+            available_net.clone()
+        } else {
+            -&e
+        };
+        let maximum_net = if c.matched_intervals == c.export_intervals {
+            available_net
+        } else {
+            i.clone()
+        };
+        if n < minimum_net || n > maximum_net {
             return Err(ReportError);
         }
         self.cost += &i * &p.import_price;
@@ -548,5 +559,36 @@ mod tests {
         let mut d: Vec<_> = p.iter().map(|p| data(p, "1", "0")).collect();
         d[0].net_kwh = Some("0".into());
         assert!(build(q, &p, d).is_err());
+    }
+
+    #[test]
+    fn partial_coverage_requires_a_possible_matched_energy_balance() {
+        for (import, export, lowest, highest) in [
+            (4, 4, "-0.25", "1.25"),
+            (3, 4, "1", "1.25"),
+            (4, 3, "-0.25", "1"),
+            (3, 3, "1", "1"),
+        ] {
+            let report_for = |net: &str| {
+                let q = input(Model::SeparateEnergy);
+                let p = plan(&q).unwrap();
+                let mut d = vec![data(&p[0], "1.25", "0.25"), data(&p[1], "0", "0")];
+                d[0].coverage.import_intervals = import;
+                d[0].coverage.export_intervals = export;
+                d[0].coverage.matched_intervals = 3;
+                d[0].net_kwh = Some(net.into());
+                build(q, &p, d)
+            };
+            for bound in [lowest, highest] {
+                let report = report_for(bound).unwrap();
+                assert_eq!(report.energy.net_import_kwh.as_deref(), Some(bound));
+                assert_eq!(report.valuation.status, "incomplete");
+            }
+            let epsilon: BigDecimal = "0.0000001".parse().unwrap();
+            let below = lowest.parse::<BigDecimal>().unwrap() - &epsilon;
+            let above = highest.parse::<BigDecimal>().unwrap() + &epsilon;
+            assert!(report_for(&below.to_plain_string()).is_err());
+            assert!(report_for(&above.to_plain_string()).is_err());
+        }
     }
 }

@@ -144,7 +144,10 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
                     let from = query.split('&').find_map(|part| part.strip_prefix("startTime=")).unwrap();
                     let to = query.split('&').find_map(|part| part.strip_prefix("endTime=")).unwrap();
                     let from = parse_date(from).unwrap();
-                    assert!(parse_date(to).unwrap() > from);
+                    assert!((1..=14).contains(&(parse_date(to).unwrap() - from).num_days()));
+                    if mutation.load(Ordering::SeqCst) == 2 {
+                        return Json(json!({"usagePoint": GSRN, "intervalBlocks": []}));
+                    }
                     let offset = Ljubljana.from_local_datetime(&from.and_hms_opt(3, 0, 0).unwrap()).single().unwrap();
                     let value = match mutation.load(Ordering::SeqCst) {
                         1 => "0.22345678901234567891",
@@ -233,6 +236,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     assert_eq!(done["readings"], 3);
     assert_eq!(done["autoRefresh"], true);
     assert_eq!(done["latestDate"], done["from"]);
+    assert_eq!(done["lastImportedDate"], done["from"]);
     assert!(!done.to_string().contains(TOKEN));
     let encrypted: Vec<u8> =
         sqlx::query_scalar("SELECT encrypted_token FROM moj_elektro_connections WHERE meter_id=?")
@@ -254,6 +258,28 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     let daily_path = format!("/api/meters/{meter}/measurements?date={date}");
     let report_path = format!("/api/meters/{meter}/report?from={date}&to={date}");
     let season_path = format!("/api/meters/{meter}/seasons?from={date}&to={date}");
+    let analytics_path =
+        format!("/api/meters/{meter}/analytics?from={date}&to={date}&resolution=day");
+    let finance_report_path = format!("/api/meters/{meter}/finance-report");
+    let prepare_path = format!("/api/meters/{meter}/report-prepare");
+    let report_export_path = format!("/api/meters/{meter}/report-export");
+    let interval_export_path = format!("/api/meters/{meter}/interval-export?from={date}&to={date}");
+    let finance_input = json!({
+        "from": date,
+        "to": date,
+        "model": "separateEnergy",
+        "priceBasis": "excludingVat",
+        "pricePeriods": [{
+            "from": date, "to": date, "importPriceEurKwh": "0.23", "exportPriceEurKwh": "0.08"
+        }],
+        "pricesConfirmed": true,
+        "billingPeriodConfirmed": false
+    });
+    let prepare_input = json!({
+        "from": date, "to": date, "grouping": "month", "profile": "lite",
+        "analysisFrom": date, "analysisTo": date, "detailDate": date,
+        "thresholdKw": "5", "startHour": 22, "endHour": 6
+    });
     let (status, before, _) = call(&app, &signing_key, &season_path, None, Some(&owner)).await;
     assert_eq!(status, StatusCode::OK, "{before}");
     assert!(before.to_string().contains("0.12345678901234567891"));
@@ -276,6 +302,35 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
             .unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), before);
     }
+    // Prime the owner's dashboard and obtain a real snapshot before probing the other account.
+    for (path, body) in [
+        (analytics_path.as_str(), None),
+        (report_path.as_str(), None),
+        (finance_report_path.as_str(), Some(finance_input.clone())),
+    ] {
+        let (status, body, _) = call(&app, &signing_key, path, body, Some(&owner)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    }
+    let (status, snapshot, _) = call(
+        &app,
+        &signing_key,
+        &prepare_path,
+        Some(prepare_input.clone()),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    let export_input = json!({"snapshot": snapshot, "format": "csv"});
+    let (status, csv, _) = call(
+        &app,
+        &signing_key,
+        &report_export_path,
+        Some(export_input.clone()),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert!(csv.is_string());
     for cookie in [Some(other.as_str()), None] {
         assert_eq!(
             call(&app, &signing_key, "/api/meters", None, cookie)
@@ -283,50 +338,20 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
                 .1,
             json!([])
         );
-        assert_eq!(
-            call(&app, &signing_key, &daily_path, None, cookie).await.0,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            call(&app, &signing_key, &season_path, None, cookie).await.0,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            call(
-                &app,
-                &signing_key,
-                &format!("/api/meters/{meter}/report-prepare"),
-                Some(json!({})),
-                cookie
-            )
-            .await
-            .0,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            call(
-                &app,
-                &signing_key,
-                &format!("/api/meters/{meter}/report-export"),
-                Some(json!({})),
-                cookie
-            )
-            .await
-            .0,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            call(
-                &app,
-                &signing_key,
-                &format!("/api/meters/{meter}/interval-export?from={date}&to={date}"),
-                None,
-                cookie
-            )
-            .await
-            .0,
-            StatusCode::NOT_FOUND
-        );
+        for (path, body) in [
+            (daily_path.as_str(), None),
+            (analytics_path.as_str(), None),
+            (season_path.as_str(), None),
+            (report_path.as_str(), None),
+            (interval_export_path.as_str(), None),
+            (finance_report_path.as_str(), Some(finance_input.clone())),
+            (prepare_path.as_str(), Some(prepare_input.clone())),
+            (report_export_path.as_str(), Some(export_input.clone())),
+        ] {
+            let (status, body, _) = call(&app, &signing_key, path, body, cookie).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+            assert_eq!(body, json!({"error": "Merilnega mesta ni mogoče najti."}));
+        }
     }
     assert_eq!(
         call(
@@ -411,6 +436,12 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     })
     .await
     .unwrap();
+    scheduler_resumes_after_partial_and_empty_windows(
+        &service,
+        meter.try_into().unwrap(),
+        &mutation,
+    )
+    .await;
     assert_eq!(
         call(
             &app,
@@ -452,6 +483,78 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     verify_file_import(&app, &signing_key, &pool, &owner, &other, meter).await;
     verify_bills(&app, &signing_key, &owner, &other).await;
     upstream.abort();
+}
+
+async fn scheduler_resumes_after_partial_and_empty_windows(
+    service: &MojElektro,
+    meter: u32,
+    mutation: &AtomicU32,
+) {
+    let pool = &service.pool;
+    let key = service.key.as_ref().unwrap();
+    let latest = last_full_day();
+    let original_start = latest - Days::new(44);
+    let original_end = original_start + Days::new(20);
+    let saved_through = original_start + Days::new(6);
+    sqlx::query(
+        "UPDATE uvozi SET datum_od=?, datum_do=?, obdelano_do=?, status='napaka' \
+         WHERE merilno_mesto_id=? ORDER BY id LIMIT 1",
+    )
+    .bind(original_start)
+    .bind(original_end)
+    .bind(saved_through)
+    .bind(meter)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let scheduled_next = || async {
+        sqlx::query(
+            "UPDATE moj_elektro_connections SET next_refresh_at=UTC_TIMESTAMP() WHERE meter_id=?",
+        )
+        .bind(meter)
+        .execute(pool)
+        .await
+        .unwrap();
+        store::scheduled(pool, meter, key).await.unwrap().unwrap()
+    };
+    let first = scheduled_next().await;
+    assert_eq!(
+        (first.from, first.to),
+        (saved_through + Days::new(1), original_end)
+    );
+    store::finish(
+        pool,
+        &first,
+        Err(JobError::Provider(ProviderError::RateLimited(120))),
+    )
+    .await
+    .unwrap();
+    assert!(store::scheduled(pool, meter, key).await.unwrap().is_none());
+
+    let retry = scheduled_next().await;
+    assert_eq!((retry.from, retry.to), (first.from, first.to));
+    mutation.store(2, Ordering::SeqCst);
+    let outcome = store::run(pool, &service.provider, &retry).await;
+    assert!(outcome.is_ok());
+    store::finish(pool, &retry, outcome).await.unwrap();
+    let (status, through, after_seconds): (String, NaiveDate, i64) = sqlx::query_as(
+        "SELECT u.status, u.obdelano_do, TIMESTAMPDIFF(SECOND, u.konec, c.next_refresh_at) \
+         FROM uvozi u JOIN moj_elektro_connections c ON c.meter_id=u.merilno_mesto_id WHERE u.id=?",
+    )
+    .bind(retry.id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "prazno");
+    assert_eq!(through, retry.to);
+    assert!((3600..=3602).contains(&after_seconds));
+
+    let next = scheduled_next().await;
+    assert_eq!(
+        (next.from, next.to),
+        (retry.to + Days::new(1), retry.to + Days::new(14))
+    );
 }
 
 async fn verify_bills(app: &Router, key: &SigningKey, owner: &str, other: &str) {
@@ -624,7 +727,8 @@ async fn verify_file_import(
 ) {
     let csv = format!(
         "Merilno mesto;GSRN MM;Časovna značka;Energija A+;Energija A-\n\
-         {EIMM};{GSRN};2024-04-16T00:15;0,04300000000000000001;0\n"
+         {EIMM};{GSRN};2024-04-16T00:15;0,04300000000000000001;0\n\
+         {EIMM};{GSRN};2024-04-17T00:15;;\n"
     );
     let upload = async |action: &str, csv: &str, user: Option<&str>, confirmation: Option<&str>| {
         let mut request = Request::builder()
@@ -652,7 +756,8 @@ async fn verify_file_import(
     let (status, preview) = upload("file-preview", &csv, Some(owner), None).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["readings"], 2);
-    assert_eq!(preview["series"][0]["missingIntervals"], 95);
+    assert_eq!(preview["to"], "2024-04-17");
+    assert_eq!(preview["series"][0]["missingIntervals"], 191);
     let meter_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM moj_elektro_file_meters")
         .fetch_one(pool)
         .await
@@ -682,6 +787,7 @@ async fn verify_file_import(
     );
     let (status, result) = upload("file-import", &csv, Some(owner), Some(proof)).await;
     assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["lastImportedDate"], "2024-04-16");
     let meter = result["meterId"].as_u64().unwrap();
     assert_ne!(meter, api_meter);
     assert_eq!(
@@ -739,4 +845,37 @@ fn rejects_future_and_reversed_local_date_ranges() {
     assert!(range("2026-12-10", "2026-12-10", max).is_err());
     assert!(range("2026-12-08", "2026-12-07", max).is_err());
     assert!(range("2025-01-01", "2026-12-08", max).is_ok());
+}
+#[test]
+fn scheduled_refresh_covers_the_seven_latest_completed_days() {
+    let day = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+    assert_eq!(
+        store::scheduled_window(day(1), day(24), [(day(1), day(21))]),
+        (day(18), day(24))
+    );
+    assert_eq!(
+        store::scheduled_window(day(18), day(24), []),
+        (day(18), day(24))
+    );
+}
+
+#[test]
+fn scheduled_refresh_resumes_the_first_gap_in_bounded_windows() {
+    let day = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+    let previous = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+    let fetched = [(previous, day(2)), (day(8), day(9)), (day(19), day(24))];
+    assert_eq!(
+        store::scheduled_window(previous, day(24), fetched),
+        (day(3), day(16))
+    );
+
+    let [first, overlapping, recent] = fetched;
+    assert_eq!(
+        store::scheduled_window(
+            previous,
+            day(24),
+            [first, (day(3), day(16)), overlapping, recent]
+        ),
+        (day(17), day(24))
+    );
 }

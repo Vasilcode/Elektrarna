@@ -129,6 +129,7 @@ struct ConnectionStatus {
     #[serde(flatten)]
     entry: Overview,
     latest_date: Option<String>,
+    last_imported_date: Option<String>,
     last_success_at: Option<String>,
 }
 
@@ -143,12 +144,14 @@ async fn connections(
     let connections = entries
         .into_iter()
         .map(|mut entry| {
-            let latest_date = entry.latest.map(|value| {
+            let local_day = |value: chrono::NaiveDateTime| {
                 (value.and_utc() - chrono::TimeDelta::seconds(1))
                     .with_timezone(&Ljubljana)
                     .date_naive()
                     .to_string()
-            });
+            };
+            let latest_date = entry.latest.map(local_day);
+            let last_imported_date = entry.last_reading_utc.map(local_day);
             let last_success_at = entry
                 .last_success_at
                 .map(|value| value.and_utc().to_rfc3339());
@@ -156,6 +159,7 @@ async fn connections(
             ConnectionStatus {
                 entry,
                 latest_date,
+                last_imported_date,
                 last_success_at,
             }
         })

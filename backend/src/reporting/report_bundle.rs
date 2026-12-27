@@ -9,6 +9,13 @@ pub enum ReportProfile {
     Pro,
 }
 impl ReportProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lite => "lite",
+            Self::Pro => "pro",
+        }
+    }
+
     pub fn title(self) -> &'static str {
         if self == Self::Pro {
             "Elektrarna Pro"
@@ -35,21 +42,21 @@ pub struct ReportEdition {
     pub sections: Vec<SectionOverview>,
     pub settings: Vec<String>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Bundle {
     pub created_at: String,
     pub profile: ReportProfile,
     pub settings: Vec<String>,
     pub sections: Vec<Section>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Section {
     pub title: String,
     pub notes: Vec<String>,
     pub charts: Vec<Plot>,
     pub tables: Vec<Table>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Plot {
     pub title: String,
     pub unit: String,
@@ -58,13 +65,13 @@ pub struct Plot {
     pub series: Vec<PlotSeries>,
     pub heat: Vec<HeatCell>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct PlotSeries {
     pub name: String,
     pub color: String,
     pub values: Vec<Option<String>>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct HeatCell {
     pub date: String,
     pub hour: u32,
@@ -72,7 +79,7 @@ pub struct HeatCell {
     pub value: Option<String>,
     pub complete: bool,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Table {
     pub title: String,
     pub columns: Vec<String>,
@@ -809,25 +816,30 @@ pub fn finance(v: Option<&Value>) -> Section {
     let cost = text(report, "/valuation/importCostEur")
         .and_then(|v| v.parse::<bigdecimal::BigDecimal>().ok())
         .map(|v| (-v).normalized().to_plain_string());
-    s.plot(
-        "Vrednotenje energije v celotnem obdobju",
-        "EUR",
-        "bars",
-        vec![
-            "Strošek prevzema".into(),
-            "Vrednost oddaje".into(),
-            "Saldo energije".into(),
-        ],
-        vec![PlotSeries {
-            name: "EUR".into(),
-            color: "#15803D".into(),
-            values: vec![
-                cost,
-                text(report, "/valuation/exportValueEur"),
-                text(report, "/valuation/balanceEur"),
+    let values = vec![
+        cost,
+        text(report, "/valuation/exportValueEur"),
+        text(report, "/valuation/balanceEur"),
+    ];
+    if values.iter().any(Option::is_some) {
+        s.plot(
+            "Vrednotenje energije v celotnem obdobju",
+            "EUR",
+            "bars",
+            vec![
+                "Strošek prevzema".into(),
+                "Vrednost oddaje".into(),
+                "Saldo energije".into(),
             ],
-        }],
-    );
+            vec![PlotSeries {
+                name: "EUR".into(),
+                color: "#15803D".into(),
+                values,
+            }],
+        );
+    } else {
+        s.notes.push("Za izračun zneska za celotno obdobje ni dovolj uporabnih meritev. Prazna polja za zneske pomenijo, da izračun ni na voljo.".into());
+    }
     let netting = report["model"] == "periodNetting";
     s.notes.push(format!("Model: {}. Upoštevamo samo energijo po potrjenem ceniku, brez DDV, omrežnine in drugih postavk računa. Saldo dobimo tako, da od vrednosti oddaje odštejemo strošek prevzema. Iz njega ne moremo ugotoviti dobička elektrarne ali potrditi prihranka.",if netting{"netiranje celotnega potrjenega obdobja"}else{"ločeno vrednotenje prevzema in oddaje"}));
     s.table(
@@ -861,7 +873,11 @@ pub fn finance(v: Option<&Value>) -> Section {
     );
     for (key, title) in [("months", "Po mesecih"), ("seasons", "Po letnih časih")] {
         let rows = array(report, &format!("/{key}"));
-        if !netting {
+        if !netting
+            && rows
+                .iter()
+                .any(|row| text(row, "/valuation/balanceEur").is_some())
+        {
             let labels = rows.iter().map(|r| label(r, "/label")).collect::<Vec<_>>();
             s.plot(
                 &format!("{title}: strošek in vrednost oddaje"),
@@ -1205,6 +1221,26 @@ mod tests {
             Some("-12.3")
         );
         assert_eq!(section.tables.last().unwrap().rows.len(), 0);
+    }
+
+    #[test]
+    fn finance_omits_empty_charts_and_displays_confirmed_zero_values() {
+        let incomplete = json!({"report":{"model":"separateEnergy","valuation":{},"months":[{"label":"2026-11","valuation":{}}]}});
+        let section = finance(Some(&incomplete));
+        assert!(section.charts.is_empty());
+        assert!(
+            section
+                .notes
+                .iter()
+                .any(|note| note.contains("ni dovolj uporabnih meritev"))
+        );
+        let zero = json!({"report":{"model":"separateEnergy","valuation":{},"months":[{"label":"2026-11","valuation":{"importCostEur":"0.00","exportValueEur":"0.00","balanceEur":"0.00"}}]}});
+        let section = finance(Some(&zero));
+        assert_eq!(section.charts.len(), 2);
+        assert_eq!(
+            section.charts[1].series[0].values[0].as_deref(),
+            Some("0.00")
+        );
     }
 
     #[test]

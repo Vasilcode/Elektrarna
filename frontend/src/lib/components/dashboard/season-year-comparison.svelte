@@ -2,7 +2,7 @@
  import {onDestroy} from 'svelte';
  import {getSeasonalAnalytics,getPeriodComparison} from '#lib/api/client.js';
  import {seasonRange,type CalendarSeason} from '#lib/charts/season-comparison.js';
- import {metricLabel} from '#lib/charts/daily.js';
+ import {decimalLabel,metricLabel} from '#lib/charts/daily.js';
  import {countLabel} from '#lib/charts/overview.js';
  import {Button} from '#lib/components/ui/button/index.js';
  import type {SeasonalResult,PeriodComparison} from '#lib/types/energy.js';
@@ -10,8 +10,22 @@
  let currentYear=$state(''),previousYear=$state(''),kind=$state<CalendarSeason>('spring'),loading=$state(false),error=$state('');
  let report=$state.raw<{current:SeasonalResult;previous:SeasonalResult;comparison:PeriodComparison;kind:CalendarSeason;year:string;previousYear:string}|null>(null);
  let controller:AbortController|undefined;
+ let mode=$state<'daily'|'total'>('daily');
  const names={spring:'Pomlad',summer:'Poletje',autumn:'Jesen',winter:'Zima'};
  let dirty=$derived(report&&(report.kind!==kind||report.year!==currentYear||report.previousYear!==previousYear));
+ let chartRows=$derived(!report?[]:([
+  {label:'Prevzem iz omrežja',key:'importEnergy',current:report.current.dailyAverage.importKwh,previous:report.previous.dailyAverage.importKwh},
+  {label:'Oddaja v omrežje',key:'exportEnergy',current:report.current.dailyAverage.exportKwh,previous:report.previous.dailyAverage.exportKwh}
+ ] as const).map(row=>{
+  const metric=report?.comparison.metrics.find(item=>item.key===row.key);
+  return {label:row.label,values:[
+   {year:report?.year,value:mode==='daily'?row.current:metric?.current??null,partial:mode==='total'&&metric?.currentComplete===false},
+   {year:report?.previousYear,value:mode==='daily'?row.previous:metric?.previous??null,partial:mode==='total'&&metric?.previousComplete===false}
+  ]};
+ }));
+ let chartMaximum=$derived(Math.max(0,...chartRows.flatMap(row=>row.values.map(item=>Number(item.value??0)))));
+ let unit=$derived(mode==='daily'?'kWh/dan':'kWh');
+ const exactValue=(value:string|null,unit:string)=>value===null?'Ni podatka':`${decimalLabel(value)} ${unit}`;
  $effect(()=>{void meterId;const y=year;controller?.abort();report=null;error='';loading=false;currentYear=String(y);previousYear=String(Math.max(1001,y-1));});
  onDestroy(()=>controller?.abort());
  async function compare(){
@@ -34,6 +48,33 @@
  {#if report}
   <h3>{names[report.kind]} {report.year} in {report.previousYear}</h3>
   <p class="hint">{report.current.from}–{report.current.to} ({countLabel(report.current.selectedDays, 'day')}) in {report.previous.from}–{report.previous.to} ({countLabel(report.previous.selectedDays, 'day')}).{#if !report.comparison.sameDuration} Obdobji imata različno dejansko trajanje; neposredna razlika kWh ni preračunana na enako dolžino.{/if}</p>
+  <section class="comparison-chart" aria-label="Graf primerjave energije med izbranima letoma">
+   <div class="chart-modes" role="group" aria-label="Enota primerjave">
+    <button type="button" aria-pressed={mode==='daily'} onclick={()=>mode='daily'}>Povprečje na dan · kWh/dan</button>
+    <button type="button" aria-pressed={mode==='total'} onclick={()=>mode='total'}>Seštevek · kWh</button>
+   </div>
+   {#each chartRows as row (row.label)}
+    <section class="chart-series" aria-label={row.label}>
+     <h4>{row.label}</h4>
+     <dl>
+      {#each row.values as item, index (item.year)}
+       <div class="chart-value">
+        <dt>{item.year}</dt>
+        <dd>
+         <span>{exactValue(item.value,unit)}{#if item.value!==null&&item.partial}<small>Delni seštevek</small>{/if}</span>
+         {#if item.value!==null}
+          <div class="bar-track" aria-hidden="true">
+           <span class="chart-bar" class:previous={index===1} style:width={`${chartMaximum>0?Number(item.value)/chartMaximum*100:0}%`}></span>
+          </div>
+         {/if}
+        </dd>
+       </div>
+      {/each}
+     </dl>
+    </section>
+   {/each}
+   <p class="hint">Dolžina stolpca prikazuje vrednost na skupni lestvici. Pri veljavni ničli je viden kratek označevalnik.</p>
+  </section>
   <div class="scroll"><table><thead><tr><th>Podatek</th><th>{report.year}</th><th>{report.previousYear}</th><th>Razlika izbrano − primerjalno</th></tr></thead><tbody>
    {#each [['importEnergy','Prevzem iz omrežja'],['exportEnergy','Oddaja v omrežje']] as [key,label]}{@const m=report.comparison.metrics.find(m=>m.key===key)!}<tr><th scope="row">{label} (kWh)</th><td>{metricLabel(m.current)}{#if !m.currentComplete}<small>Delni seštevek</small>{/if}</td><td>{metricLabel(m.previous)}{#if !m.previousComplete}<small>Delni seštevek</small>{/if}</td><td>{m.currentComplete&&m.previousComplete?metricLabel(m.change?.difference):'Ni popolne primerjave'}</td></tr>{/each}
    <tr><th scope="row">Povprečni prevzem (kWh/dan)</th><td>{metricLabel(report.current.dailyAverage.importKwh)}</td><td>{metricLabel(report.previous.dailyAverage.importKwh)}</td><td>—</td></tr><tr><th scope="row">Povprečna oddaja (kWh/dan)</th><td>{metricLabel(report.current.dailyAverage.exportKwh)}</td><td>{metricLabel(report.previous.dailyAverage.exportKwh)}</td><td>—</td></tr>
@@ -44,4 +85,18 @@
 </div>
 <style>
  .season-year-comparison{min-width:0}.hint{font-size:16px;line-height:1.8;color:var(--muted-foreground);margin:16px 0}form{display:flex;align-items:end;gap:16px;flex-wrap:wrap}label{display:grid;gap:8px;font-size:16px;color:var(--muted-foreground);max-width:100%}input,select{min-height:48px;max-width:100%;min-width:0;font:inherit;color:var(--foreground);background:var(--background);border:1px solid var(--field-border);padding:10px 12px;border-radius:3px}input{width:140px}form :global(button){min-height:48px;height:auto;white-space:normal}.note{font-size:16px;line-height:1.8;padding:16px 20px;margin:20px 0;background:var(--secondary);border-left:3px solid var(--text-accent)}h3{font-size:20px;font-weight:550;margin:28px 0 16px}.scroll{max-width:100%;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}th,td{text-align:right;white-space:nowrap;padding:14px 12px;border-bottom:1px solid var(--border)}th{font-weight:500;color:var(--muted-foreground)}th:first-child{text-align:left}td small{display:block;color:var(--muted-foreground);font-size:14px}@media(max-width:500px){form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px}label:first-child,form :global(button){grid-column:1/-1}input{width:100%}}
+ .comparison-chart{border-block:1px solid var(--border);padding-block:14px}
+ .chart-modes{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+ .chart-modes button{min-height:44px;padding:8px 12px;border:1px solid var(--border);border-radius:var(--radius);color:var(--foreground)}
+ .chart-modes button[aria-pressed=true]{border-color:var(--text-accent);background:var(--secondary);font-weight:600}
+ .chart-modes button:focus-visible{outline:2px solid var(--text-accent);outline-offset:3px}
+ .chart-series{margin-block:14px}
+ .chart-series h4{margin-bottom:8px;font-weight:600}
+ .chart-series dl{display:grid;gap:10px}
+ .chart-value{display:grid;grid-template-columns:3rem minmax(0,1fr);gap:10px;font-variant-numeric:tabular-nums}
+ .chart-value dd{display:grid;gap:5px;margin:0;overflow-wrap:anywhere}
+ .chart-value dd small{margin-left:8px;color:var(--muted-foreground)}
+ .bar-track{width:100%;height:8px;background:var(--secondary);border-radius:3px}
+ .chart-bar{display:block;min-width:2px;height:100%;background:var(--data-import);border-radius:3px}
+ .chart-bar.previous{background:var(--data-export)}
 </style>

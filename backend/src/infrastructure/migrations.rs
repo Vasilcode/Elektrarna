@@ -171,7 +171,7 @@ mod tests {
         ] {
             assert!(sqlx::query(statement).execute(&pool).await.is_err());
         }
-        sqlx::raw_sql("DROP TABLE electricity_bills; DROP TABLE moj_elektro_file_meters; DROP TABLE moj_elektro_connections; DROP TABLE verifications; DROP TABLE sessions; DROP TABLE accounts; DROP TABLE meritve; DROP TABLE uvozi; DROP TABLE merilna_mesta; DROP TABLE users; DROP TABLE narocniki; DROP TABLE _sqlx_migrations;")
+        sqlx::raw_sql("DROP TABLE prepared_report_bundles; DROP TABLE prepared_report_bundle_lock; DROP TABLE electricity_bills; DROP TABLE moj_elektro_file_meters; DROP TABLE moj_elektro_connections; DROP TABLE verifications; DROP TABLE sessions; DROP TABLE accounts; DROP TABLE meritve; DROP TABLE uvozi; DROP TABLE merilna_mesta; DROP TABLE users; DROP TABLE narocniki; DROP TABLE _sqlx_migrations;")
             .execute(&pool).await.unwrap();
         run(&pool).await.unwrap();
         let migrations: i64 =

@@ -13,6 +13,15 @@
  let group=$derived(series?.[category]);
  let ranges=$derived(all?group?.items:group?.items.slice(0,12));
  let latest=$derived(availability.series.find(s=>s.readingType===series?.readingType)?.lastIntervalEndUtc);
+ let coverageParts=$derived.by(() => {
+  const c=series?.analysis.coverage;
+  if(!c||!c.expectedIntervals)return [];
+  return [
+   {key:'usable',label:'Uporabni',count:c.usableIntervals},
+   {key:'missing',label:'Manjkajoči',count:c.missingIntervals},
+   {key:'excluded',label:'Prejeti, a izločeni',count:c.expectedIntervals-c.usableIntervals-c.missingIntervals}
+  ].filter(part=>part.count>0);
+ });
  const names={missing:'Manjkajoči intervali',duplicate:'Podvojeni intervali',invalid:'Neveljavne vrednosti',annotated:'Uporabni z oznako'};
  const dateTime=(value:string|null|undefined)=>value?localDateTime(value):'Ni podatka';
  const fullTime=localDateTime;
@@ -27,6 +36,21 @@
  {#if report&&series}
   <label class="source-picker"><span id={`${uid}-quality-series-label`}>Izberite vrsto meritve</span><select aria-labelledby={`${uid}-quality-series-label`} value={series.readingType} onchange={event=>{selected=event.currentTarget.value;all=false;}}>{#each sources as s}<option value={s.readingType}>{s.label} · {s.unit}</option>{/each}</select></label>
   <div class="quality-summary"><div><span>Uporabni intervali</span><strong>{series.analysis.coverage.usableIntervals}<small>od {series.analysis.coverage.expectedIntervals} · {metricLabel(series.analysis.coverage.usablePercent,2)} %</small></strong></div><div><span>Manjkajoči intervali</span><strong>{series.analysis.coverage.missingIntervals}<small>brez prejetega odčitka</small></strong></div><div><span>Izmerjene ničle</span><strong>{series.zeroIntervals}<small>vključene med uporabne</small></strong></div></div>
+  {#if coverageParts.length}
+   <figure class="coverage-figure">
+    <figcaption>Pokritost pričakovanih intervalov</figcaption>
+    <div class="coverage-bar" aria-hidden="true">
+     {#each coverageParts as part (part.key)}
+      <span class={part.key} style:flex-grow={part.count}></span>
+     {/each}
+    </div>
+    <ul class="coverage-legend">
+     {#each coverageParts as part (part.key)}
+      <li><span class={part.key} aria-hidden="true"></span>{part.label}: <strong>{part.count}</strong></li>
+     {/each}
+    </ul>
+   </figure>
+  {/if}
   <p class="status">{series.analysis.coverage.status==='complete'?'Vsi pričakovani intervali so uporabni.':series.analysis.coverage.status==='empty'?'Za izbrano vrsto v tem obdobju ni uporabnih meritev.':'Del meritev manjka ali ni uporaben za izračun.'} {#if series.analysis.coverage.annotatedIntervals>0}Uporabne meritve z oznako kakovosti vključujemo v izračun ({countLabel(series.analysis.coverage.annotatedIntervals, 'interval')}). Pomen oznak še ni potrjen. Tudi označena meritev je lahko veljavna.{/if}</p>
   <dl class="timestamps"><dt>Zadnja meritev na merilnem mestu</dt><dd>{dateTime(latest)}</dd><dt>Zadnji uporabni interval v izbranem obdobju</dt><dd>{dateTime(series.lastUsableIntervalEndUtc)}</dd><dt>Zadnji prejeti interval v izbranem obdobju</dt><dd>{dateTime(series.lastReceivedIntervalEndUtc)}</dd></dl>
   <p class="hint">Navedeni časi označujejo konec 15-minutnega intervala. Čas zadnjega odčitka vam pove, do kdaj segajo meritve. Iz njega ne morete razbrati časa uvoza ali dostopnosti podatkov v živo.</p>
@@ -42,5 +66,15 @@
  {/if}
 </div>
 <style>
+ .coverage-figure{display:grid;gap:0.65rem;margin-block:1.25rem}
+ .coverage-figure figcaption{font-size:1rem;font-weight:600}
+ .coverage-bar{display:flex;gap:2px;min-height:1rem;border-radius:4px;overflow:hidden}
+ .coverage-bar span{min-width:2px;flex-basis:0}
+ .coverage-legend{display:flex;flex-wrap:wrap;gap:0.5rem 1rem;margin:0;padding:0;list-style:none}
+ .coverage-legend li{display:flex;align-items:center;gap:0.4rem}
+ .coverage-legend span{width:0.85rem;height:0.85rem;border-radius:2px}
+ .coverage-figure .usable{background:var(--text-accent)}
+ .coverage-figure .missing{background:var(--muted-foreground)}
+ .coverage-figure .excluded{background:repeating-linear-gradient(135deg,var(--text-accent) 0 2px,var(--background) 2px 4px);border:1px solid var(--text-accent)}
  .measurement-quality{min-width:0}.scope,.hint{font-size:16px;color:var(--muted-foreground);line-height:1.75;margin:12px 0 20px}.note{font-size:16px;line-height:1.7;background:var(--secondary);border-left:3px solid var(--text-accent);padding:14px 18px;margin:18px 0}.note p{margin-bottom:12px}label{display:grid;gap:8px;font-size:16px;color:var(--muted-foreground);max-width:100%;margin:20px 0}select{width:440px;max-width:100%;min-height:44px;background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:4px;padding:10px;font-size:16px}.quality-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin-block:24px;padding-block:22px}.quality-summary>div{min-width:0}.quality-summary span{font-size:14px;color:var(--muted-foreground)}.quality-summary strong{display:block;font-size:28px;font-weight:550;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.quality-summary small{display:block;font-size:14px;font-weight:400;color:var(--muted-foreground);margin-top:5px}.status{font-size:16px;line-height:1.8;max-width:850px;margin:20px 0}.timestamps{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 28px;font-size:16px;line-height:1.7;max-width:850px}.timestamps dt{color:var(--muted-foreground)}.timestamps dd{font-variant-numeric:tabular-nums}.counts{display:flex;flex-wrap:wrap;gap:12px 24px;font-size:14px;line-height:1.8;border-top:1px solid var(--border);padding-top:20px;color:var(--muted-foreground)}.counts strong{color:var(--foreground);font-weight:550;margin-left:6px}.scroll{max-width:100%;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:14px 12px;border-bottom:1px solid var(--border);white-space:nowrap}th{font-weight:500;color:var(--muted-foreground)}th:nth-child(n+3),td:nth-child(n+3){text-align:right}.empty{padding:18px 0;font-size:16px;line-height:1.7}:global(.method){margin-top:24px;border-top:1px solid var(--border)}@media(max-width:600px){.quality-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.quality-summary>div:last-child{grid-column:1/-1}.timestamps{grid-template-columns:minmax(0,1fr);gap:4px}.timestamps dd{margin-bottom:12px}.quality-summary strong{font-size:25px}select{width:100%;font-size:16px}}
 </style>

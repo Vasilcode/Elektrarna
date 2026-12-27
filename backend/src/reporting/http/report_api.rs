@@ -2,6 +2,7 @@ use super::report_bundle_api;
 use crate::{
     authentication::integrity::SigningKey,
     measurement_api::{
+        access::Viewer,
         measurements::{
             EXPORT_ENERGY, IMPORT_ENERGY, IMPORT_POWER, has_quality_flags, parse_meter_id,
             series_metadata,
@@ -180,7 +181,9 @@ fn attachment(
         })
 }
 pub async fn export_report(
+    State(pool): State<MySqlPool>,
     Extension(key): Extension<SigningKey>,
+    Extension(viewer): Extension<Viewer>,
     Path(raw): Path<String>,
     Json(input): Json<ExportInput>,
 ) -> Result<Response, ApiError> {
@@ -202,13 +205,13 @@ pub async fn export_report(
             "Poročilo je poteklo. Za prenos ga pripravite znova.",
         ));
     }
-    let bundle = report_bundle_api::get(&report)?;
     let permit = EXPORTS.try_acquire().map_err(|_| {
         error(
             StatusCode::TOO_MANY_REQUESTS,
             "Trenutno se pripravlja drug izvoz. Poskusite znova čez trenutek.",
         )
     })?;
+    let bundle = report_bundle_api::get(&pool, &key, viewer.user_id.as_deref(), &report).await?;
     let format = input.format;
     let ext = match format {
         ExportFormat::Csv => "csv",
@@ -517,8 +520,15 @@ mod tests {
     #[tokio::test]
     async fn exported_snapshot_rejects_tampering_expiry_and_cross_meter_use() {
         let key = SigningKey::from_hex(&"0b".repeat(32)).unwrap();
+        let pool = MySqlPool::connect_lazy("mysql://test:test@127.0.0.1/test").unwrap();
+        let viewer = Viewer {
+            user_id: None,
+            demo_enabled: true,
+        };
         let r = export_report(
+            State(pool.clone()),
             Extension(key.clone()),
+            Extension(viewer.clone()),
             Path("1".into()),
             Json(ExportInput {
                 snapshot: snapshot(&key, 31),
@@ -528,7 +538,9 @@ mod tests {
         .await;
         assert_eq!(r.unwrap_err().0, StatusCode::GONE);
         let r = export_report(
+            State(pool.clone()),
             Extension(key.clone()),
+            Extension(viewer.clone()),
             Path("4".into()),
             Json(ExportInput {
                 snapshot: snapshot(&key, 0),
@@ -540,7 +552,9 @@ mod tests {
         let mut data = snapshot(&key, 0);
         data.report.summary.import.energy_kwh = Some("999".into());
         let r = export_report(
+            State(pool),
             Extension(key),
+            Extension(viewer),
             Path("1".into()),
             Json(ExportInput {
                 snapshot: data,

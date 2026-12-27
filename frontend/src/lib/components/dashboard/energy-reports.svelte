@@ -7,9 +7,9 @@
  import {heatmapWindow} from '#lib/charts/heatmap.js';
  import {metricLabel,localDateTime} from '#lib/charts/daily.js';
  import {Button} from '#lib/components/ui/button/index.js';
- import type {MeterAvailability,Meter,SignedReport,FinanceReportInput,ReportPreparation} from '#lib/types/energy.js';
+ import type {MeterAvailability,Meter,SignedReport,FinanceReportInput,ReportPreparation,ReportSectionId} from '#lib/types/energy.js';
  const uid=$props.id();
- let {availability,from,to,pro=false,financeInput=null}:{availability:MeterAvailability;from:string;to:string;pro?:boolean;financeInput?:FinanceReportInput|null}=$props();
+ let {availability,from,to,pro=false,financeInput=null,onOpenFinance}:{availability:MeterAvailability;from:string;to:string;pro?:boolean;financeInput?:FinanceReportInput|null;onOpenFinance?:(from:string,to:string)=>void}=$props();
  let first=$state(''),last=$state(''),grouping=$state<'month'|'year'>('month');
  let snapshot=$state.raw<SignedReport|null>(null),loading=$state(false),error=$state('');
  let optionsOpen = $state(false);
@@ -18,11 +18,46 @@
  let compareOpen=$state(false),meters=$state.raw<Meter[]>([]),compareId=$state(''),comparison=$state.raw<SignedReport|null>(null),comparing=$state(false),compareError=$state('');
  let rawFrom=$state(''),rawTo=$state(''),rawSeries=$state<'energy'|'import'|'export'|'power'|'all'>('energy');
  let r=$derived(snapshot?.report);
- let threshold=$state('5'),startHour=$state(22),endHour=$state(6),customAnalysis=$state(false),analysisFirst=$state(''),analysisLast=$state(''),detailChoice=$state(''),withComparison=$state(true),previousFirst=$state(''),previousLast=$state(''),useFinance=$state(true),saved=$state(''),compareSeason=$state(true),seasonKind=$state<'spring'|'summer'|'autumn'|'winter'>('winter'),seasonYear=$state(0),seasonPreviousYear=$state(0);
- let analysisRange=$derived(customAnalysis?{from:analysisFirst,to:analysisLast}:first&&last&&first<=last?heatmapWindow(first,last):{from:first,to:last});
- let detailDate=$derived(detailChoice>=analysisRange.from&&detailChoice<=analysisRange.to?detailChoice:analysisRange.to);
+ let threshold=$state('5'),startHour=$state(22),endHour=$state(6),customAnalysis=$state(false),analysisFirst=$state(''),analysisLast=$state(''),detailChoice=$state(''),previousFirst=$state(''),previousLast=$state(''),saved=$state(''),seasonKind=$state<'spring'|'summer'|'autumn'|'winter'>('winter'),seasonYear=$state(0),seasonPreviousYear=$state(0);
+ const sectionOptions: {id:ReportSectionId;label:string;pro?:true}[]=[
+  {id:'quality',label:'Podroben pregled kakovosti'},
+  {id:'night',label:'Nočni odjem'},
+  {id:'patterns',label:'Primerjava s preteklimi meritvami'},
+  {id:'insights',label:'Ugotovitve'},
+  {id:'heatmap',label:'Toplotni zemljevid',pro:true},
+  {id:'duration',label:'Trajanje in konice moči'},
+  {id:'profile',label:'Tipičen dnevni profil',pro:true},
+  {id:'seasons',label:'Pregled letnih časov',pro:true},
+  {id:'comparison',label:'Primerjava dveh obdobij',pro:true},
+  {id:'seasonComparison',label:'Primerjava istega letnega časa med leti',pro:true},
+  {id:'finance',label:'Finančni pregled energije',pro:true},
+ ];
+ let unchecked=$state<ReportSectionId[]>(['finance']);
  let financeEligible=$derived(pro&&financeInput?.from===first&&financeInput.to===last&&financeInput.pricesConfirmed);
- function preparation():ReportPreparation{return {from:first,to:last,grouping,profile:pro?'pro':'lite',analysisFrom:analysisRange.from,analysisTo:analysisRange.to,detailDate,thresholdKw:threshold.trim().replace(',','.'),startHour,endHour,comparisonFrom:pro&&withComparison?previousFirst:null,comparisonTo:pro&&withComparison?previousLast:null,finance:financeEligible&&useFinance?financeInput:null,seasonComparison:pro&&compareSeason?{kind:seasonKind,currentYear:seasonYear,previousYear:seasonPreviousYear}:null};}
+ let visibleSections=$derived(sectionOptions.filter(section=>pro||!section.pro));
+ let selectedSections=$derived(visibleSections.filter(({id})=>!unchecked.includes(id)&&(id!=='finance'||financeEligible)).map(({id})=>id));
+ let hasAnalysis=$derived(selectedSections.some(id=>id==='night'||id==='patterns'||id==='insights'||id==='heatmap'));
+ let usesThreshold=$derived(selectedSections.includes('duration')||selectedSections.includes('insights'));
+ let usesNight=$derived(selectedSections.includes('night')||selectedSections.includes('insights'));
+ let showSectionSettings=$derived(hasAnalysis||usesThreshold||selectedSections.includes('comparison')||selectedSections.includes('seasonComparison'));
+ let analysisRange=$derived(hasAnalysis&&customAnalysis?{from:analysisFirst,to:analysisLast}:first&&last&&first<=last?heatmapWindow(first,last):{from:first,to:last});
+ let detailDate=$derived(selectedSections.includes('patterns')&&detailChoice>=analysisRange.from&&detailChoice<=analysisRange.to?detailChoice:analysisRange.to);
+ function selectSection(id:ReportSectionId,checked:boolean){
+  if(checked)unchecked=unchecked.filter(section=>section!==id);
+  else if(!unchecked.includes(id))unchecked=[...unchecked,id];
+ }
+ function preparation():ReportPreparation{
+  return {
+   from:first,to:last,grouping,profile:pro?'pro':'lite',sections:selectedSections,
+   analysisFrom:analysisRange.from,analysisTo:analysisRange.to,detailDate,
+   thresholdKw:usesThreshold?threshold.trim().replace(',','.'): '5',
+   startHour:usesNight?startHour:22,endHour:usesNight?endHour:6,
+   comparisonFrom:selectedSections.includes('comparison')?previousFirst:null,
+   comparisonTo:selectedSections.includes('comparison')?previousLast:null,
+   finance:selectedSections.includes('finance')?financeInput:null,
+   seasonComparison:selectedSections.includes('seasonComparison')?{kind:seasonKind,currentYear:seasonYear,previousYear:seasonPreviousYear}:null,
+  };
+ }
  let dirty=$derived(r&&saved!==JSON.stringify(preparation()));
  let downloadsReady = $derived(Boolean(snapshot) && !loading && !dirty && !expired);
  let canDownload = $derived(downloadsReady && !exporting);
@@ -48,7 +83,7 @@
   try{const data=await prepareEnergyReport(availability.meter.id,input,fetch,abort.signal);if(!abort.signal.aborted){snapshot=data;saved=key;const range=heatmapWindow(data.report.from,data.report.to);rawFrom=range.from;rawTo=range.to;}}
   catch(e){if(!abort.signal.aborted)error=e instanceof Error?e.message:'Poročila ni mogoče pripraviti.';}finally{if(!abort.signal.aborted)loading=false;}
  }
- $effect(()=>{const a=from,b=to,id=availability.meter.id;void id;untrack(()=>{first=a;last=b;customAnalysis=false;seasonYear=Number(b.slice(0,4));seasonPreviousYear=seasonYear-1;const month=Number(b.slice(5,7));seasonKind=month>=3&&month<=5?'spring':month>=6&&month<=8?'summer':month>=9&&month<=11?'autumn':'winter';compareSeason=seasonPreviousYear>=1001&&seasonYear<=9999;detailChoice='';const days=Math.round((Date.parse(b)-Date.parse(a))/86400000)+1;previousLast=shiftCalendarDay(a,-1);previousFirst=shiftCalendarDay(a,-days);resetReport();});return()=>{requestController?.abort();downloadController?.abort();compareController?.abort();meterController?.abort();};});
+ $effect(()=>{const a=from,b=to,id=availability.meter.id;void id;untrack(()=>{first=a;last=b;customAnalysis=false;seasonYear=Number(b.slice(0,4));seasonPreviousYear=seasonYear-1;const month=Number(b.slice(5,7));seasonKind=month>=3&&month<=5?'spring':month>=6&&month<=8?'summer':month>=9&&month<=11?'autumn':'winter';selectSection('seasonComparison',seasonPreviousYear>=1001&&seasonYear<=9999);detailChoice='';const days=Math.round((Date.parse(b)-Date.parse(a))/86400000)+1;previousLast=shiftCalendarDay(a,-1);previousFirst=shiftCalendarDay(a,-days);resetReport();});return()=>{requestController?.abort();downloadController?.abort();compareController?.abort();meterController?.abort();};});
  async function loadMeters(){
   meterController?.abort();const abort=new AbortController();meterController=abort;compareError='';
   try{const data=await getMeters(fetch,abort.signal);if(!abort.signal.aborted)meters=data.filter(m=>m.id!==availability.meter.id);}catch(e){if(!abort.signal.aborted)compareError=e instanceof Error?e.message:'Merilnih mest ni mogoče prebrati.';}
@@ -57,7 +92,7 @@
  $effect(()=>{if(compareOpen)untrack(()=>void loadMeters());else untrack(resetComparison);return()=>{meterController?.abort();compareController?.abort();};});
  async function compare(){
   if(!r||!compareId)return;compareController?.abort();const abort=new AbortController();compareController=abort;comparing=true;compareError='';comparison=null;
-  try{const confirmed=JSON.parse(saved) as ReportPreparation;const result=await prepareEnergyReport(Number(compareId),{...confirmed,finance:null},fetch,abort.signal);if(!abort.signal.aborted)comparison=result;}catch(e){if(!abort.signal.aborted)compareError=e instanceof Error?e.message:'Primerjave ni mogoče pripraviti.';}finally{if(!abort.signal.aborted)comparing=false;}
+  try{const confirmed=JSON.parse(saved) as ReportPreparation;const result=await prepareEnergyReport(Number(compareId),{...confirmed,sections:confirmed.sections?.filter(id=>id!=='finance'),finance:null},fetch,abort.signal);if(!abort.signal.aborted)comparison=result;}catch(e){if(!abort.signal.aborted)compareError=e instanceof Error?e.message:'Primerjave ni mogoče pripraviti.';}finally{if(!abort.signal.aborted)comparing=false;}
  }
  function save(blob:Blob,name:string){const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
  async function download(data:SignedReport|null,format:ReportFormat){
@@ -85,10 +120,36 @@
    <label>Začetni datum<input type="date" min="1000-01-01" max="9999-12-30" required bind:value={first} /></label>
    <label>Končni datum (vključno)<input type="date" min={first||'1000-01-01'} max="9999-12-30" required bind:value={last} /></label>
    <label><span id={`${uid}-group`}>Razčlenitev poročila</span><select aria-labelledby={`${uid}-group`} bind:value={grouping}><option value="month">Po mesecih</option><option value="year">Po letih</option></select></label>
-   <Button type="submit" variant={downloadsReady ? 'outline' : 'default'} disabled={loading}>
+   <fieldset class="section-picker">
+    <legend>Izberite vsebino poročila</legend>
+    <p class="section-hint">Merilno mesto, datumi in osnovni povzetek so vedno vključeni.</p>
+    <div class="section-actions">
+     <Button type="button" variant="outline" onclick={()=>unchecked=sectionOptions.map(section=>section.id)}>Samo osnovni povzetek</Button>
+     <Button type="button" variant="ghost" onclick={()=>unchecked=seasonPreviousYear>=1001&&seasonYear<=9999?['finance']:['finance','seasonComparison']}>Obnovi privzeti izbor</Button>
+    </div>
+    <div class="section-grid">
+     {#each visibleSections as section (section.id)}
+      <label class="section-choice">
+       <input type="checkbox" checked={selectedSections.includes(section.id)}
+        disabled={section.id==='finance'&&!financeEligible}
+        aria-describedby={section.id==='finance'&&!financeEligible?`${uid}-finance-required`:undefined}
+        onchange={event=>selectSection(section.id,event.currentTarget.checked)} />
+       <span>{section.label}</span>
+      </label>
+     {/each}
+    </div>
+    {#if pro && !financeEligible}
+     <p class="section-hint" id={`${uid}-finance-required`}>Za finančni pregled najprej potrdite cenik in način obračuna za izbrano obdobje.</p>
+     {#if onOpenFinance}<Button type="button" variant="outline" disabled={!first||!last||last<first} onclick={()=>onOpenFinance?.(first,last)}>Odpri Finance</Button>{/if}
+    {/if}
+   </fieldset>
+  </form>
+  {#if showSectionSettings}{@render sectionSettings()}{/if}
+  <div class="prepare-action">
+   <Button type="submit" form={`${uid}-prepare`} variant={downloadsReady ? 'outline' : 'default'} disabled={loading}>
     {loading ? 'Pripravljam poročilo …' : 'Pripravi poročilo'}
    </Button>
-  </form>
+  </div>
 
   <div aria-live="polite">
    {#if loading}
@@ -109,6 +170,12 @@
   </div>
 
   {#if downloadsReady}
+   {#if r?.edition}
+    <details class="prepared-contents">
+     <summary>Vsebina pripravljenega poročila</summary>
+     <ul>{#each r.edition.sections as section}<li><span>{section.title}</span><small>{countLabel(section.charts, 'chart')} · {countLabel(section.tables, 'table')}</small></li>{/each}</ul>
+    </details>
+   {/if}
    <div class="downloads report-downloads" role="group" aria-label="Prenos poročila" aria-busy={exporting}>
     <Button disabled={!canDownload} onclick={() => void download(snapshot, 'pdf')}><Download size={18} aria-hidden="true" /> Prenesi PDF</Button>
     <Button variant="outline" disabled={!canDownload} onclick={() => void download(snapshot, 'xlsx')}>Prenesi Excel</Button>
@@ -122,28 +189,31 @@
    {#if exporting}<Button variant="outline" onclick={cancel}>Prekliči prenos</Button>{/if}
   </div>
  </div>
- {#if pro && !financeEligible}
-  <p class="notice">Za finančni izračun v razdelku Finance potrdite cenik in način obračuna za isto obdobje, nato znova pripravite poročilo. Dokler cena ni znana, je ne moremo upoštevati kot nič.</p>
- {/if}
- <p class="hint">Poročilo {pro?'Elektrarna Pro':'Elektrarna Lite'} vsebuje ugotovitve, grafe in tabele iz izbranega pogleda. Zajema lahko največ 1096 dni.</p>
+ <p class="hint">Poročilo {pro?'Elektrarna Pro':'Elektrarna Lite'} lahko zajema do 1096 dni.</p>
+ {#snippet sectionSettings()}
  <DetailDialog class="report-options" title="Nastavitve vsebine poročila" bind:open={optionsOpen}>
   <div oninvalidcapture={showInvalidOption}>
-  <p class="hint">Podrobne analize: {analysisRange.from}–{analysisRange.to}. Za to obdobje pripravimo ugotovitve, nočni pregled, primerjavo s preteklimi meritvami in toplotni zemljevid. Drugi povzetki zajemajo celotno obdobje poročila.</p>
-  <label class="report-check"><input type="checkbox" bind:checked={customAnalysis} onchange={event=>{if(event.currentTarget.checked){const range=first&&last&&first<=last?heatmapWindow(first,last):{from:first,to:last};analysisFirst=range.from;analysisLast=range.to;}}}/><span>Izberem drugo obdobje podrobnih analiz (največ 31 dni)</span></label>
-  <div class="option-grid">{#if customAnalysis}<label>Analize od<input form={`${uid}-prepare`} type="date" min={first} max={last} required bind:value={analysisFirst}/></label><label>Analize do vključno<input form={`${uid}-prepare`} type="date" min={analysisFirst||first} max={last} required bind:value={analysisLast}/></label>{/if}
-   <label>Dan za pregled po urah<input form={`${uid}-prepare`} type="date" min={analysisRange.from} max={analysisRange.to} required value={detailDate} onchange={event=>detailChoice=event.currentTarget.value}/></label>
-   <label>Analitični prag (kW)<input form={`${uid}-prepare`} type="text" inputmode="decimal" required pattern={'[0-9]{1,22}([.,][0-9]{1,20})?'} bind:value={threshold}/></label>
-   <label>Nočno okno od<select bind:value={startHour}>{#each Array.from({length:24},(_,i)=>i) as h}<option value={h}>{String(h).padStart(2,'0')}:00</option>{/each}</select></label><label>Nočno okno do<select bind:value={endHour}>{#each Array.from({length:24},(_,i)=>i) as h}<option value={h}>{String(h).padStart(2,'0')}:00</option>{/each}</select></label>
-  </div><p class="hint">Prag ni dogovorjena obračunska moč. Nočno okno je nastavitev analize.</p>
-  {#if pro}<label class="report-check"><input type="checkbox" bind:checked={withComparison}/><span>Vključim primerjavo dveh obdobij</span></label>{#if withComparison}<div class="option-grid"><label>Primerjalno obdobje od<input form={`${uid}-prepare`} type="date" required min="1000-01-01" max="9999-12-30" bind:value={previousFirst}/></label><label>Primerjalno obdobje do<input form={`${uid}-prepare`} type="date" required min={previousFirst||'1000-01-01'} max="9999-12-30" bind:value={previousLast}/></label></div>{/if}
-   <label class="report-check"><input type="checkbox" bind:checked={compareSeason}/><span>Vključim primerjavo istega letnega časa med leti</span></label>{#if compareSeason}<div class="option-grid"><label>Letni čas<select bind:value={seasonKind}><option value="winter">Zima</option><option value="spring">Pomlad</option><option value="summer">Poletje</option><option value="autumn">Jesen</option></select></label><label>Prvo leto<input form={`${uid}-prepare`} type="number" min="1001" max="9999" required bind:value={seasonYear}/></label><label>Drugo leto<input form={`${uid}-prepare`} type="number" min="1001" max="9999" required bind:value={seasonPreviousYear}/></label></div>{/if}
-   {#if financeEligible}<label class="report-check"><input type="checkbox" bind:checked={useFinance}/><span>Vključim zadnji potrjeni finančni izračun za isto obdobje</span></label><p class="hint">Poročilo upošteva model in cene, ki ste jih nazadnje potrdili. Cene veljajo za ta izračun in se ne shranijo v profil.</p>{:else}<p class="hint">Če želite v poročilo vključiti finančne grafe, v razdelku Finance potrdite cenik za isto obdobje. Sicer bo v poročilu pojasnjeno, zakaj finančni izračun manjka.</p>{/if}
+  {#if hasAnalysis}
+   <p class="hint">Podrobne analize zajemajo obdobje {analysisRange.from}–{analysisRange.to}.</p>
+   <label class="report-check"><input type="checkbox" bind:checked={customAnalysis} onchange={event=>{if(event.currentTarget.checked){const range=first&&last&&first<=last?heatmapWindow(first,last):{from:first,to:last};analysisFirst=range.from;analysisLast=range.to;}}}/><span>Izberem drugo obdobje podrobnih analiz (največ 31 dni)</span></label>
   {/if}
+  <div class="option-grid">
+   {#if hasAnalysis&&customAnalysis}<label>Analize od<input form={`${uid}-prepare`} type="date" min={first} max={last} required bind:value={analysisFirst}/></label><label>Analize do vključno<input form={`${uid}-prepare`} type="date" min={analysisFirst||first} max={last} required bind:value={analysisLast}/></label>{/if}
+   {#if selectedSections.includes('patterns')}<label>Dan za pregled po urah<input form={`${uid}-prepare`} type="date" min={analysisRange.from} max={analysisRange.to} required value={detailDate} onchange={event=>detailChoice=event.currentTarget.value}/></label>{/if}
+   {#if usesThreshold}<label>Analitični prag (kW)<input form={`${uid}-prepare`} type="text" inputmode="decimal" required pattern={'[0-9]{1,22}([.,][0-9]{1,20})?'} bind:value={threshold}/></label>{/if}
+   {#if usesNight}
+    <label>Nočno okno od<select bind:value={startHour}>{#each Array.from({length:24},(_,i)=>i) as h}<option value={h}>{String(h).padStart(2,'0')}:00</option>{/each}</select></label>
+    <label>Nočno okno do<select bind:value={endHour}>{#each Array.from({length:24},(_,i)=>i) as h}<option value={h}>{String(h).padStart(2,'0')}:00</option>{/each}</select></label>
+   {/if}
+   {#if selectedSections.includes('comparison')}<label>Primerjalno obdobje od<input form={`${uid}-prepare`} type="date" required min="1000-01-01" max="9999-12-30" bind:value={previousFirst}/></label><label>Primerjalno obdobje do<input form={`${uid}-prepare`} type="date" required min={previousFirst||'1000-01-01'} max="9999-12-30" bind:value={previousLast}/></label>{/if}
+   {#if selectedSections.includes('seasonComparison')}<label>Letni čas<select bind:value={seasonKind}><option value="winter">Zima</option><option value="spring">Pomlad</option><option value="summer">Poletje</option><option value="autumn">Jesen</option></select></label><label>Prvo leto<input form={`${uid}-prepare`} type="number" min="1001" max="9999" required bind:value={seasonYear}/></label><label>Drugo leto<input form={`${uid}-prepare`} type="number" min="1001" max="9999" required bind:value={seasonPreviousYear}/></label>{/if}
+  </div>
+  {#if usesThreshold}<p class="hint">Analitični prag se uporablja za pregled obremenitve. Dogovorjeno moč določa vaš obračun.</p>{/if}
   </div>
  </DetailDialog>
+ {/snippet}
  {#if r&&snapshot}
   <div class="report-heading"><h3>{r.meter.name}</h3><p>{calendarLabel(r.from)}–{calendarLabel(r.to)}</p><p class="hint">Pripravljeno {timestamp(r.generatedAtUtc)}. Poročilo lahko prenesete v 30 minutah po pripravi.</p></div>
-  {#if r.edition}<DetailDialog class="report-contents" title="Vsebina poročila {r.edition.profile==='pro'?'Pro':'Lite'}"><p class="hint">Podrobne analize {r.edition.analysisFrom}–{r.edition.analysisTo}. Urni pogled: {r.edition.detailDate}.</p><ul>{#each r.edition.sections as section}<li><span>{section.title}</span><small>{countLabel(section.charts, 'chart')} · {countLabel(section.tables, 'table')}</small></li>{/each}</ul></DetailDialog>{/if}
   <dl class="report-summary"><div><dt>Iz omrežja ste prevzeli</dt><dd>{r.summary.import.energyKwh===null?'Ni podatka':`${metricLabel(r.summary.import.energyKwh)} kWh`}<small>Uporabni intervali: {r.summary.import.usableIntervals} / {r.summary.import.expectedIntervals}{#if !r.summary.import.complete} · nepopoln seštevek{/if}</small></dd></div><div><dt>V omrežje ste oddali</dt><dd>{r.summary.export.energyKwh===null?'Ni podatka':`${metricLabel(r.summary.export.energyKwh)} kWh`}<small>Uporabni intervali: {r.summary.export.usableIntervals} / {r.summary.export.expectedIntervals}{#if !r.summary.export.complete} · nepopoln seštevek{/if}</small></dd></div></dl>
   <p class="balance">{#if r.summary.netImportKwh===null}Za izračun razlike potrebujemo popolne meritve prevzema in oddaje za celotno obdobje.{:else}{netDifferenceExplanation(r.summary.netImportKwh)}{/if}</p>
   <p class="hint">Poročilo kaže, koliko energije ste v tem obdobju prevzeli iz omrežja in koliko ste je oddali. Za pregled celotne porabe hiše in proizvodnje elektrarne bi potrebovali dodatne meritve.</p>
@@ -164,6 +234,22 @@
   background: var(--summary-background);
  }
  .report-stage .report-settings { margin: 0; }
+ .prepare-action { margin-top: 16px; }
+ .prepare-action :global(button), .section-actions :global(button) { min-height: 44px; white-space: normal; height: auto; }
+ .section-picker { min-width: 0; width: 100%; grid-column: 1 / -1; margin: 8px 0 0; padding: 14px; border: 1px solid var(--border); border-radius: 6px; }
+ .section-picker legend { padding-inline: 5px; font-size: 17px; font-weight: 600; }
+ .section-hint { color: var(--muted-foreground); margin: 0 0 12px; line-height: 1.65; }
+ .section-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+ .section-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap: 2px 12px; }
+ .section-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; line-height: 1.5; }
+ .section-choice input { width: 20px; height: 20px; min-height: 20px; padding: 0; flex-shrink: 0; accent-color: var(--text-accent); }
+ .section-choice input:disabled + span { color: var(--muted-foreground); }
+ .section-picker > .section-hint:last-of-type:not(:first-of-type) { margin-top: 12px; }
+ .prepared-contents { margin-top: 12px; }
+ .prepared-contents summary { display: list-item; cursor: pointer; min-height: 44px; padding-block: 10px; font-weight: 600; }
+ .prepared-contents ul { display: grid; gap: 8px; margin: 8px 0 12px; list-style: none; padding: 0; }
+ .prepared-contents li { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
+ .prepared-contents small { color: var(--muted-foreground); }
  .stage-status {
   display: flex;
   align-items: center;
@@ -184,5 +270,5 @@
  }
  .ready-status :global(svg) { color: var(--text-accent); }
  .downloads.report-downloads { margin: 12px 0 0; }
- .energy-reports{min-width:0}:global(.report-options),:global(.report-contents){margin:24px 0}.option-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.report-check{display:flex;align-items:start;gap:12px;line-height:1.75;margin:20px 0}.report-check input{width:20px;height:20px;min-height:20px;margin-top:4px;flex-shrink:0}:global(.report-contents) ul{list-style:none;padding:0;display:grid;gap:12px;margin:20px 0}:global(.report-contents) li{display:flex;justify-content:space-between;gap:16px;font-size:16px;line-height:1.7}:global(.report-contents) small{color:var(--muted-foreground);white-space:nowrap}form,.downloads{display:flex;gap:14px;align-items:end;flex-wrap:wrap;margin:20px 0}label{display:grid;gap:8px;font-size:16px;min-width:0}input,select{min-height:48px;max-width:100%;min-width:0;padding:10px 12px;font:inherit;color:var(--foreground);background:var(--background);border:1px solid var(--field-border);border-radius:3px}form :global(button),.downloads :global(button){min-height:48px;white-space:normal;height:auto}.hint{font-size:16px;line-height:1.8;color:var(--muted-foreground);margin:16px 0}.notice{font-size:16px;line-height:1.8;padding:16px 20px;margin:20px 0;background:var(--secondary);border-left:3px solid var(--text-accent)}.report-heading{margin:32px 0}.report-heading h3,h3{font-size:22px;font-weight:550;line-height:1.5;margin:28px 0 16px}.report-heading p{font-size:16px;line-height:1.8}.report-summary{display:grid;gap:24px;max-width:850px;margin:28px 0}.report-summary>div{display:flex;justify-content:space-between;gap:24px;font-size:18px;line-height:1.7}.report-summary dt{color:var(--muted-foreground)}.report-summary dd{text-align:right;font-size:26px;font-variant-numeric:tabular-nums}.report-summary small{display:block;color:var(--muted-foreground);font-size:14px}.balance{font-size:18px;line-height:1.8;margin:24px 0}.scroll{max-width:100%;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}th,td{text-align:right;white-space:nowrap;padding:14px 12px;border-bottom:1px solid var(--border)}th{font-weight:500;color:var(--muted-foreground)}th:first-child{text-align:left}th small,td small{display:block;font-size:14px;color:var(--muted-foreground);font-weight:400}:global(.report-details),:global(.meter-comparison),:global(.interval-export){margin:28px 0}.download-state p{font-size:16px;line-height:1.8;margin:14px 0;overflow-wrap:anywhere}.download-state [role=alert]{padding:16px;background:var(--secondary)}@media(max-width:600px){.option-grid{grid-template-columns:minmax(0,1fr)}:global(.report-contents) li{display:grid;gap:4px}form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px}form :global(button),form label:last-of-type{grid-column:1/-1}.report-summary>div{display:grid;gap:6px}.report-summary dd{text-align:left}.downloads{gap:12px}.downloads :global(button){flex:1 1 160px}input,select{width:100%}}@media(max-width:380px){form{grid-template-columns:minmax(0,1fr)}}
+ .energy-reports{min-width:0}:global(.report-options){margin:24px 0}.option-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0}.report-check{display:flex;align-items:start;gap:12px;line-height:1.75;margin:20px 0}.report-check input{width:20px;height:20px;min-height:20px;margin-top:4px;flex-shrink:0}form,.downloads{display:flex;gap:14px;align-items:end;flex-wrap:wrap;margin:20px 0}label{display:grid;gap:8px;font-size:16px;min-width:0}input,select{min-height:48px;max-width:100%;min-width:0;padding:10px 12px;font:inherit;color:var(--foreground);background:var(--background);border:1px solid var(--field-border);border-radius:3px}form :global(button),.downloads :global(button){min-height:48px;white-space:normal;height:auto}.hint{font-size:16px;line-height:1.8;color:var(--muted-foreground);margin:16px 0}.notice{font-size:16px;line-height:1.8;padding:16px 20px;margin:20px 0;background:var(--secondary);border-left:3px solid var(--text-accent)}.report-heading{margin:32px 0}.report-heading h3,h3{font-size:22px;font-weight:550;line-height:1.5;margin:28px 0 16px}.report-heading p{font-size:16px;line-height:1.8}.report-summary{display:grid;gap:24px;max-width:850px;margin:28px 0}.report-summary>div{display:flex;justify-content:space-between;gap:24px;font-size:18px;line-height:1.7}.report-summary dt{color:var(--muted-foreground)}.report-summary dd{text-align:right;font-size:26px;font-variant-numeric:tabular-nums}.report-summary small{display:block;color:var(--muted-foreground);font-size:14px}.balance{font-size:18px;line-height:1.8;margin:24px 0}.scroll{max-width:100%;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:16px;font-variant-numeric:tabular-nums}th,td{text-align:right;white-space:nowrap;padding:14px 12px;border-bottom:1px solid var(--border)}th{font-weight:500;color:var(--muted-foreground)}th:first-child{text-align:left}th small,td small{display:block;font-size:14px;color:var(--muted-foreground);font-weight:400}:global(.report-details),:global(.meter-comparison),:global(.interval-export){margin:28px 0}.download-state p{font-size:16px;line-height:1.8;margin:14px 0;overflow-wrap:anywhere}.download-state [role=alert]{padding:16px;background:var(--secondary)}@media(max-width:600px){.option-grid{grid-template-columns:minmax(0,1fr)}form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px}form > :global(button),form > label:last-of-type{grid-column:1/-1}.report-summary>div{display:grid;gap:6px}.report-summary dd{text-align:left}.downloads{gap:12px}.downloads :global(button){flex:1 1 160px}input,select{width:100%}}@media(max-width:380px){form{grid-template-columns:minmax(0,1fr)}}
 </style>

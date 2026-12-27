@@ -1,12 +1,13 @@
-use chrono::{NaiveDate, NaiveDateTime, Utc};
-use chrono_tz::Europe::Ljubljana;
+use chrono::{Days, NaiveDate, NaiveDateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, MySql, MySqlConnection, MySqlPool, QueryBuilder, types::Json};
 use zeroize::Zeroizing;
 
-use super::{Provider, ProviderError, TokenKey, provider::Reading};
+use super::{Provider, ProviderError, TokenKey, last_full_day, provider::Reading};
 
 const LEASE_MINUTES: i64 = 30;
+const PROVIDER_CHUNK_DAYS: u64 = 14;
+const RECENT_REFRESH_DAYS: u64 = 7;
 pub(super) const MAX_METERS: i64 = 20;
 
 #[derive(FromRow)]
@@ -33,6 +34,8 @@ pub struct Overview {
     pub message: Option<String>,
     #[serde(skip)]
     pub(crate) latest: Option<NaiveDateTime>,
+    #[serde(skip)]
+    pub(crate) last_reading_utc: Option<NaiveDateTime>,
     #[serde(skip)]
     pub(crate) last_success_at: Option<NaiveDateTime>,
 }
@@ -71,7 +74,7 @@ pub async fn overview(pool: &MySqlPool, owner: &str) -> Result<Vec<Overview>, St
         "SELECT c.meter_id, c.eimm, (c.next_refresh_at IS NOT NULL AND c.encrypted_token IS NOT NULL) AS auto_refresh, \
          u.datum_od AS `from`, u.datum_do AS `to`, u.obdelano_do AS processed_through, u.stevilo_meritev AS readings, \
          CASE WHEN u.status='v_teku' AND u.zacetek <= UTC_TIMESTAMP() - INTERVAL 30 MINUTE THEN 'prekinjen' ELSE u.status END AS status, \
-         u.napaka AS message, c.last_success_at, \
+         u.napaka AS message, c.last_success_at, u.last_reading_utc, \
          (SELECT MAX(m.cas_utc) FROM meritve m WHERE m.merilno_mesto_id=c.meter_id) AS latest \
          FROM moj_elektro_connections c LEFT JOIN uvozi u ON u.id=c.last_import_id \
          WHERE c.user_id=? ORDER BY c.meter_id",
@@ -324,17 +327,54 @@ pub async fn scheduled(
             return Err(StoreError::NeedsToken);
         }
     };
-    let to = Utc::now()
-        .with_timezone(&Ljubljana)
-        .date_naive()
-        .pred_opt()
-        .expect("current local date");
-    let from = to - chrono::Days::new(6);
+    let latest = last_full_day();
+    let recent_start = latest - Days::new(RECENT_REFRESH_DAYS - 1);
+    let first_import = sqlx::query_scalar::<_, NaiveDate>(
+        "SELECT datum_od FROM uvozi WHERE merilno_mesto_id=? ORDER BY id LIMIT 1",
+    )
+    .bind(meter)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let start = first_import.unwrap_or(recent_start).min(recent_start);
+    let fetched = sqlx::query_as::<_, (NaiveDate, NaiveDate)>(
+        "SELECT datum_od, obdelano_do FROM uvozi \
+         WHERE merilno_mesto_id=? AND datum_od<? AND obdelano_do>=? ORDER BY datum_od",
+    )
+    .bind(meter)
+    .bind(recent_start)
+    .bind(start)
+    .fetch_all(&mut *tx)
+    .await?;
+    let (from, to) = scheduled_window(start, latest, fetched);
     let job = claim(&mut tx, conn, from, to, token, true).await?;
     sqlx::query("UPDATE moj_elektro_connections SET next_refresh_at=UTC_TIMESTAMP()+INTERVAL 30 MINUTE WHERE meter_id=?")
         .bind(meter).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Some(job))
+}
+
+pub(super) fn scheduled_window(
+    start: NaiveDate,
+    latest: NaiveDate,
+    fetched: impl IntoIterator<Item = (NaiveDate, NaiveDate)>,
+) -> (NaiveDate, NaiveDate) {
+    let recent_start = latest - Days::new(RECENT_REFRESH_DAYS - 1);
+    let mut next = start.min(recent_start);
+    for (from, through) in fetched {
+        if from > next {
+            break;
+        }
+        if through >= recent_start {
+            return (recent_start, latest);
+        }
+        if through >= next {
+            next = through.succ_opt().expect("validated date");
+        }
+    }
+    (
+        next,
+        (next + Days::new(PROVIDER_CHUNK_DAYS - 1)).min(latest),
+    )
 }
 
 pub async fn active(pool: &MySqlPool, job: &Job) -> Result<bool, StoreError> {
@@ -362,12 +402,22 @@ pub async fn save(
         return Ok(false);
     }
     write_readings(&mut tx, job.meter_id, readings).await?;
-    sqlx::query("UPDATE uvozi SET obdelano_do=?, stevilo_meritev=stevilo_meritev+? WHERE id=?")
-        .bind(to)
-        .bind(readings.len() as u32)
-        .bind(job.id)
-        .execute(&mut *tx)
-        .await?;
+    let last_reading = readings
+        .iter()
+        .filter(|reading| reading.value >= 0)
+        .map(|reading| reading.utc)
+        .max();
+    sqlx::query(
+        "UPDATE uvozi SET obdelano_do=?, stevilo_meritev=stevilo_meritev+?, \
+         last_reading_utc=COALESCE(GREATEST(last_reading_utc, ?), last_reading_utc, ?) WHERE id=?",
+    )
+    .bind(to)
+    .bind(readings.len() as u32)
+    .bind(last_reading)
+    .bind(last_reading)
+    .bind(job.id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -424,9 +474,14 @@ pub async fn finish(
     ).bind(message).bind(message).bind(job.id).execute(&mut *tx).await?.rows_affected();
     if changed == 1 {
         if outcome.is_ok() {
+            let refresh_after_seconds = if job.scheduled && job.to < last_full_day() {
+                3600
+            } else {
+                86400
+            };
             sqlx::query("UPDATE moj_elektro_connections SET last_success_at=UTC_TIMESTAMP(), \
-                next_refresh_at=IF(next_refresh_at IS NULL,NULL,UTC_TIMESTAMP()+INTERVAL 1 DAY) WHERE meter_id=?")
-                .bind(job.meter_id).execute(&mut *tx).await?;
+                next_refresh_at=IF(next_refresh_at IS NULL,NULL,UTC_TIMESTAMP()+INTERVAL ? SECOND) WHERE meter_id=?")
+                .bind(refresh_after_seconds).bind(job.meter_id).execute(&mut *tx).await?;
         } else if job.scheduled {
             let retry = match outcome {
                 Err(JobError::Provider(ProviderError::RateLimited(seconds))) => {
@@ -483,7 +538,7 @@ pub async fn run(pool: &MySqlPool, provider: &Provider, job: &Job) -> Result<(),
         if !active(pool, job).await.map_err(|_| JobError::Storage)? {
             break;
         }
-        let to = (from + chrono::Days::new(13)).min(job.to);
+        let to = (from + Days::new(PROVIDER_CHUNK_DAYS - 1)).min(job.to);
         let Some(readings) = read_chunk(pool, provider, job, from, to).await? else {
             break;
         };

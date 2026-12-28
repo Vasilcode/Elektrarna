@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Timelike, Utc};
 use chrono_tz::Europe::Ljubljana;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use sqlx::{MySqlConnection, MySqlPool, mysql::MySqlPoolOptions};
+use sqlx::{PgConnection, PgPool, postgres::PgPoolOptions};
 use std::time;
 use tokio::sync::Semaphore;
 
@@ -38,15 +38,15 @@ struct PreparedSnapshot {
     expires_at: NaiveDateTime,
 }
 
-async fn remove_expired(connection: &mut MySqlConnection) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM prepared_report_bundles WHERE expires_at<=UTC_TIMESTAMP() ORDER BY expires_at LIMIT ?")
+async fn remove_expired(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM prepared_report_bundles WHERE bundle_id IN (SELECT bundle_id FROM prepared_report_bundles WHERE expires_at<=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') ORDER BY expires_at LIMIT $1)")
         .bind(MAX_SNAPSHOT_COUNT)
         .execute(connection)
         .await?;
     Ok(())
 }
 
-pub fn start_expiry_cleanup(pool: MySqlPool) {
+pub fn start_expiry_cleanup(pool: PgPool) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(time::Duration::from_secs(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -61,7 +61,7 @@ pub fn start_expiry_cleanup(pool: MySqlPool) {
 }
 
 async fn persist(
-    pool: &MySqlPool,
+    pool: &PgPool,
     requester: Option<&str>,
     prepared: PreparedSnapshot,
 ) -> Result<Json<SignedReport>, ApiError> {
@@ -79,13 +79,13 @@ async fn persist(
         .await
         .map_err(write_error)?;
     remove_expired(&mut tx).await.map_err(write_error)?;
-    let (count, used_bytes): (i64, u64) = sqlx::query_as(
-        "SELECT COUNT(*), CAST(COALESCE(SUM(payload_bytes),0) AS UNSIGNED) FROM prepared_report_bundles",
+    let (count, used_bytes): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(payload_bytes),0) FROM prepared_report_bundles",
     )
     .fetch_one(&mut *tx)
     .await
     .map_err(write_error)?;
-    if count >= MAX_SNAPSHOT_COUNT || used_bytes + prepared.payload.len() as u64 > MAX_STORAGE_BYTES
+    if count >= MAX_SNAPSHOT_COUNT || used_bytes + prepared.payload.len() as i64 > MAX_STORAGE_BYTES as i64
     {
         return Err(err(
             StatusCode::TOO_MANY_REQUESTS,
@@ -93,7 +93,7 @@ async fn persist(
         ));
     }
     sqlx::query(
-        "INSERT INTO prepared_report_bundles (bundle_id,meter_id,requester_user_id,profile,expires_at,payload) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO prepared_report_bundles (bundle_id,meter_id,requester_user_id,profile,expires_at,payload) VALUES ($1,$2,$3,$4,$5,$6)",
     )
     .bind(&edition.bundle_id)
     .bind(report.meter.id)
@@ -109,7 +109,7 @@ async fn persist(
 }
 
 pub async fn get(
-    pool: &MySqlPool,
+    pool: &PgPool,
     key: &SigningKey,
     requester: Option<&str>,
     report: &ReportData,
@@ -118,8 +118,8 @@ pub async fn get(
         return Ok(None);
     };
     let payload: Vec<u8> = sqlx::query_scalar(
-        "SELECT payload FROM prepared_report_bundles WHERE bundle_id=? AND meter_id=? \
-         AND requester_user_id<=>? AND profile=? AND expires_at>UTC_TIMESTAMP()",
+        "SELECT payload FROM prepared_report_bundles WHERE bundle_id=$1 AND meter_id=$2 \
+         AND requester_user_id IS NOT DISTINCT FROM $3 AND profile=$4 AND expires_at>(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')",
     )
     .bind(&edition.bundle_id)
     .bind(report.meter.id)
@@ -306,7 +306,7 @@ fn value<T: Serialize>(value: Json<T>) -> Result<Value, ApiError> {
     })
 }
 pub async fn prepare(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(key): Extension<SigningKey>,
     Extension(viewer): Extension<Viewer>,
     Path(id): Path<String>,
@@ -420,7 +420,7 @@ pub async fn prepare(
             "Preverite leti in koledarski letni čas.",
         ));
     }
-    let isolated = MySqlPoolOptions::new()
+    let isolated = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(std::time::Duration::from_secs(5))
         .max_lifetime(None)
@@ -434,7 +434,7 @@ pub async fn prepare(
             )
         })?;
     let result = tokio::time::timeout(std::time::Duration::from_secs(110), async {
-        sqlx::query("SET time_zone = '+00:00'")
+        sqlx::query("SET TIME ZONE 'UTC'")
             .execute(&isolated)
             .await
             .map_err(|_| {
@@ -443,7 +443,7 @@ pub async fn prepare(
                     "Časovnega pasu ni mogoče nastaviti.",
                 )
             })?;
-        let session: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
+        let session: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&isolated)
             .await
             .map_err(|_| {
@@ -452,7 +452,7 @@ pub async fn prepare(
                     "Posnetka ni mogoče pripraviti.",
                 )
             })?;
-        sqlx::raw_sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        sqlx::raw_sql("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&isolated)
             .await
             .map_err(|_| {
@@ -461,7 +461,7 @@ pub async fn prepare(
                     "Časovnega posnetka ni mogoče pripraviti.",
                 )
             })?;
-        sqlx::raw_sql("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        sqlx::raw_sql("START TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&isolated)
             .await
             .map_err(|_| {
@@ -484,11 +484,11 @@ pub async fn prepare(
     })?
 }
 async fn build(
-    pool: MySqlPool,
+    pool: PgPool,
     key: SigningKey,
     id: String,
     input: PrepareInput,
-    session: u64,
+    session: i32,
 ) -> Result<PreparedSnapshot, ApiError> {
     macro_rules! read {
         ($method:ident,$q:expr) => {
@@ -733,7 +733,7 @@ async fn build(
             sections.push(b::finance(finance.as_ref()));
         }
     }
-    let final_session: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
+    let final_session: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&pool)
         .await
         .map_err(|_| {
@@ -811,16 +811,16 @@ mod tests {
         middleware,
         routing::post,
     };
-    use sqlx::{ConnectOptions, mysql::MySqlConnectOptions};
+    use sqlx::{ConnectOptions, postgres::PgConnectOptions};
     use tower::ServiceExt;
 
     use crate::{infrastructure::migrations, measurement_api::access::authorize_meter};
 
     #[tokio::test]
-    #[ignore = "requires an empty, isolated MySQL database ending in _report_bundle_test"]
+    #[ignore = "requires an empty, isolated PostgreSQL database ending in _report_bundle_test"]
     async fn prepared_report_exports_across_connections_and_enforces_scope_and_expiry() {
         let url = std::env::var("BESOLAR_REPORT_BUNDLE_TEST_URL").unwrap();
-        let options: MySqlConnectOptions = url.parse().unwrap();
+        let options: PgConnectOptions = url.parse().unwrap();
         assert!(
             options
                 .get_database()
@@ -828,9 +828,9 @@ mod tests {
                 .ends_with("_report_bundle_test")
         );
         let options = options.disable_statement_logging();
-        let pool = MySqlPool::connect_with(options.clone()).await.unwrap();
+        let pool = PgPool::connect_with(options.clone()).await.unwrap();
         let tables: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()",
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE table_schema=current_schema()",
         )
         .fetch_one(&pool)
         .await
@@ -839,7 +839,7 @@ mod tests {
         migrations::run(&pool).await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO users (id,created_at,updated_at) VALUES
-                ('owner',UTC_TIMESTAMP(),UTC_TIMESTAMP()), ('other',UTC_TIMESTAMP(),UTC_TIMESTAMP());
+                ('owner',(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')), ('other',(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'));
              INSERT INTO narocniki (id,naziv) VALUES (1,'Fixture');
              INSERT INTO merilna_mesta (id,usage_point,narocnik_id,naziv,owner_user_id) VALUES
                  (1,'owner-point',1,'Testno merilno mesto','owner'),
@@ -848,14 +848,20 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO meritve (merilno_mesto_id,reading_type,cas_utc,cas_izvorni,vrednost)
-             VALUES (1,?,'2026-11-27 00:15:00','2026-11-27T00:15:00Z',0.1234567890123456789)",
-        )
-        .bind(measurements::IMPORT_ENERGY)
-        .execute(&pool)
-        .await
-        .unwrap();
+        crate::infrastructure::measurement_store::configure().unwrap();
+        async fn write_fixture(pool: &PgPool, value: &str) {
+            let mut tx = pool.begin().await.unwrap();
+            crate::infrastructure::measurement_store::write(&mut tx,1,
+                &[crate::moj_elektro::provider::Reading {
+                    utc: "2026-11-27T00:15:00".parse().unwrap(),
+                    register: measurements::IMPORT_ENERGY,
+                    original: "2026-11-27T00:15:00Z".into(),
+                    value: value.parse().unwrap(),
+                    qualities: Vec::new(),
+                }]).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        write_fixture(&pool, "0.1234567890123456789").await;
         let key = SigningKey::from_hex(&"0b".repeat(32)).unwrap();
         let viewer = |user: &str| Viewer {
             user_id: Some(user.into()),
@@ -903,12 +909,9 @@ mod tests {
         );
         pool.close().await;
 
-        let pool = MySqlPool::connect_with(options).await.unwrap();
-        sqlx::query("UPDATE meritve SET vrednost=42 WHERE merilno_mesto_id=1")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let export = |user: &str, meter: u32, snapshot: &SignedReport| {
+        let pool = PgPool::connect_with(options).await.unwrap();
+        write_fixture(&pool, "42").await;
+        let export = |user: &str, meter: i64, snapshot: &SignedReport| {
             let app = Router::new()
                 .route(
                     "/api/meters/{id}/report-export",
@@ -980,7 +983,7 @@ mod tests {
         );
 
         sqlx::query(
-            "UPDATE prepared_report_bundles SET expires_at=UTC_TIMESTAMP()-INTERVAL 1 SECOND",
+            "UPDATE prepared_report_bundles SET expires_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')-INTERVAL '1 second'",
         )
         .execute(&pool)
         .await
@@ -1001,7 +1004,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_report_settings_fail_before_opening_a_snapshot_connection() {
-        let pool = MySqlPool::connect_lazy("mysql://test:test@127.0.0.1/test").unwrap();
+        let pool = PgPool::connect_lazy("postgres://test:test@127.0.0.1/test").unwrap();
         let base = json!({"from":"2026-11-27","to":"2026-11-27","grouping":"month","profile":"lite","thresholdKw":"5","startHour":22,"endHour":6,"detailDate":"2026-11-27","analysisFrom":"2026-11-27","analysisTo":"2026-11-27"});
         for (key, value) in [
             ("thresholdKw", json!("-1")),

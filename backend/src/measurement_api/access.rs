@@ -5,10 +5,11 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use sqlx::MySqlPool;
+use sqlx::PgPool;
 
 use super::models::ErrorResponse;
 use crate::authentication::auth::{SessionAuth, session_user};
+use crate::infrastructure::measurement_store;
 
 pub type ApiError = (StatusCode, Json<ErrorResponse>);
 
@@ -67,15 +68,15 @@ pub async fn identify(State(access): State<Access>, mut request: Request, next: 
 }
 
 pub async fn authorize_meter(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(viewer): Extension<Viewer>,
-    Path(id): Path<u32>,
+    Path(id): Path<i64>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let revision = sqlx::query_scalar::<_, Option<Vec<u8>>>(
-        "SELECT measurements_revision FROM merilna_mesta \
-         WHERE id = ? AND (owner_user_id = ? OR (? AND owner_user_id IS NULL))",
+    let revision = sqlx::query_as::<_, (Option<sqlx::types::Uuid>, Vec<i64>)>(
+        "SELECT measurements_revision, ARRAY(SELECT version FROM measurement_versions WHERE meter_id=merilna_mesta.id ORDER BY version) FROM merilna_mesta \
+         WHERE id = $1 AND (owner_user_id = $2 OR ($3 AND owner_user_id IS NULL))",
     )
     .bind(id)
     .bind(viewer.user_id.as_deref())
@@ -83,11 +84,11 @@ pub async fn authorize_meter(
     .fetch_optional(&pool)
     .await;
     match revision {
-        Ok(Some(revision)) => {
-            request
-                .extensions_mut()
-                .insert(MeasurementRevision(revision));
-            next.run(request).await
+        Ok(Some((revision, versions))) => {
+            request.extensions_mut().insert(MeasurementRevision(
+                revision.map(|value| value.as_bytes().to_vec()),
+            ));
+            measurement_store::with_snapshot(id, versions, next.run(request)).await
         }
         Ok(None) => {
             error(StatusCode::NOT_FOUND, "Merilnega mesta ni mogoče najti.").into_response()

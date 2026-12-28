@@ -18,7 +18,6 @@ use chrono_tz::Europe::Ljubljana;
 use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{MySql, MySqlPool, QueryBuilder, mysql::MySqlPoolOptions};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -44,7 +43,6 @@ verify-native performs the same comparison with one InfluxDB SQL query.
 
 INFLUX_PILOT_TOKEN      InfluxDB 3 token for the local pilot (required).
 INFLUX_PILOT_URL        Default http://127.0.0.1:18181. Loopback hosts only.
-PILOT_MYSQL_URL        Optional isolated local MySQL database URL ending in /elektrarna_pilot.
                        seed also writes the fixture there, and verify checks both databases.
 ";
 
@@ -373,81 +371,6 @@ impl TryFrom<InfluxReading> for Reading {
     }
 }
 
-async fn mysql_from_env() -> Result<Option<MySqlPool>> {
-    let raw = match env::var("PILOT_MYSQL_URL") {
-        Ok(raw) => raw,
-        Err(env::VarError::NotPresent) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let url = Url::parse(&raw).map_err(|_| "PILOT_MYSQL_URL is not a valid URL.")?;
-    if !is_loopback(&url)
-        || url.scheme() != "mysql"
-        || url.path() != "/elektrarna_pilot"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(
-            "PILOT_MYSQL_URL must use an isolated loopback MySQL database named elektrarna_pilot."
-                .into(),
-        );
-    }
-
-    let pool = MySqlPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_secs(10))
-        .connect(&raw)
-        .await
-        .map_err(|_| "Could not connect to the isolated MySQL pilot database.")?;
-    Ok(Some(pool))
-}
-
-async fn seed_mysql(pool: &MySqlPool, readings: &[Reading]) -> Result<()> {
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS influx_pilot_readings (
-            interval_end BIGINT NOT NULL,
-            series VARCHAR(6) NOT NULL,
-            value_decimal DECIMAL(38,18) NOT NULL,
-            quality_json VARCHAR(64) NOT NULL,
-            quality_state VARCHAR(9) NOT NULL,
-            source_time VARCHAR(20) NOT NULL,
-            PRIMARY KEY (interval_end, series)
-        )",
-    )
-    .execute(pool)
-    .await?;
-
-    for batch in readings.chunks(4_000) {
-        let mut query = QueryBuilder::<MySql>::new(
-            "INSERT INTO influx_pilot_readings
-             (interval_end, series, value_decimal, quality_json, quality_state, source_time) ",
-        );
-        query.push_values(batch, |mut row, reading| {
-            row.push_bind(reading.interval_end)
-                .push_bind(&reading.series)
-                .push_bind(&reading.value_decimal)
-                .push_bind(&reading.quality_json)
-                .push_bind(&reading.quality_state)
-                .push_bind(&reading.source_time);
-        });
-        query.push(" ON DUPLICATE KEY UPDATE interval_end = influx_pilot_readings.interval_end");
-        query.build().execute(pool).await?;
-    }
-    Ok(())
-}
-
-async fn read_mysql(pool: &MySqlPool, window: &Period) -> Result<Vec<Reading>> {
-    let readings = sqlx::query_as(
-        "SELECT interval_end, series, value_decimal, quality_json, quality_state, source_time
-         FROM influx_pilot_readings WHERE interval_end > ? AND interval_end <= ?
-         ORDER BY interval_end, series",
-    )
-    .bind(window.start.timestamp())
-    .bind(window.end.timestamp())
-    .fetch_all(pool)
-    .await?;
-    Ok(readings)
-}
-
 fn verify_readings(source: &str, expected: &[Reading], actual: &[Reading]) -> Result<()> {
     for (expected, actual) in expected.iter().zip(actual) {
         if expected != actual {
@@ -515,7 +438,6 @@ fn compare_windows(
     selected: Period,
     expected: &[Reading],
     influx: &[Reading],
-    mysql: Option<&[Reading]>,
 ) -> Result<()> {
     let benchmarks = [
         ("day", SAMPLE_DAY, SAMPLE_DAY),
@@ -545,11 +467,6 @@ fn compare_windows(
         if calculate(&window, influx)? != baseline {
             return Err(format!("InfluxDB calculation differs for {label}.").into());
         }
-        if let Some(readings) = mysql
-            && calculate(&window, readings)? != baseline
-        {
-            return Err(format!("MySQL calculation differs for {label}.").into());
-        }
         let balance = &baseline["balance"];
         println!(
             "{label} starting {}: {} matched / {} expected intervals, net import {} kWh",
@@ -570,7 +487,6 @@ async fn run() -> Result<()> {
         return Ok(());
     };
     let influx = Influx::from_env()?;
-    let mysql = mysql_from_env().await?;
     let expected = fixture(&window);
     match command {
         Command::Seed => {
@@ -581,15 +497,7 @@ async fn run() -> Result<()> {
                 expected.len(),
                 start.elapsed()
             );
-            if let Some(pool) = &mysql {
-                let start = Instant::now();
-                seed_mysql(pool, &expected).await?;
-                println!(
-                    "MySQL mirrored {} readings in {:.2?}.",
-                    expected.len(),
-                    start.elapsed()
-                );
-            }
+
         }
         Command::Verify | Command::VerifyNative => {
             let start = Instant::now();
@@ -608,20 +516,7 @@ async fn run() -> Result<()> {
                 request_count,
                 split_retries
             );
-            let mysql = if let Some(pool) = &mysql {
-                let start = Instant::now();
-                let readings = read_mysql(pool, &window).await?;
-                verify_readings("MySQL", &expected, &readings)?;
-                println!(
-                    "MySQL matched {} readings in {:.2?}.",
-                    readings.len(),
-                    start.elapsed()
-                );
-                Some(readings)
-            } else {
-                None
-            };
-            compare_windows(window, &expected, &influx, mysql.as_deref())?;
+            compare_windows(window, &expected, &influx)?;
         }
     }
     Ok(())

@@ -16,7 +16,7 @@ pub enum Grouping {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportMeter {
-    pub id: u32,
+    pub id: i64,
     pub name: String,
 }
 #[derive(Clone, Serialize, Deserialize)]

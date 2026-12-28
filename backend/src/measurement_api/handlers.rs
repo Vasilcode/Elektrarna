@@ -1,5 +1,5 @@
 use axum::{Extension, Json, extract::State, http::StatusCode};
-use sqlx::MySqlPool;
+use sqlx::PgPool;
 
 use super::access::Viewer;
 use super::models::{ErrorResponse, HealthResponse, Meter};
@@ -16,15 +16,15 @@ pub async fn health() -> Json<HealthResponse> {
 }
 
 pub async fn list_meters(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(viewer): Extension<Viewer>,
 ) -> Result<Json<Vec<ListedMeter>>, (StatusCode, Json<ErrorResponse>)> {
-    let rows: Vec<(u32, String, String)> = sqlx::query_as(
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT m.id, COALESCE(NULLIF(TRIM(m.naziv), ''), m.usage_point) AS name, \
                 CASE WHEN m.owner_user_id IS NULL THEN 'demo' \
                      WHEN f.meter_id IS NOT NULL THEN 'mojElektroFile' ELSE 'mojElektro' END AS source \
          FROM merilna_mesta m LEFT JOIN moj_elektro_file_meters f ON f.meter_id=m.id \
-         WHERE m.owner_user_id = ? OR (? AND m.owner_user_id IS NULL) \
+         WHERE m.owner_user_id = $1 OR ($2 AND m.owner_user_id IS NULL) \
          ORDER BY m.owner_user_id IS NULL, m.id",
     )
     .bind(viewer.user_id.as_deref())
@@ -57,7 +57,7 @@ mod tests {
     #[tokio::test]
     async fn unavailable_pool_returns_a_safe_server_error() {
         let pool =
-            MySqlPool::connect_lazy("mysql://test:test@127.0.0.1/test").expect("valid test URL");
+            PgPool::connect_lazy("postgres://test:test@127.0.0.1/test").expect("valid test URL");
         pool.close().await;
 
         match list_meters(

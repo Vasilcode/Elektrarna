@@ -10,7 +10,7 @@ use better_auth::prelude::CreateVerification;
 use better_auth::seaorm::{Database, SeaOrmStore};
 use better_auth::{AuthConfig, BetterAuth};
 use serde_json::{Value, json};
-use sqlx::{ConnectOptions, MySqlPool, mysql::MySqlConnectOptions};
+use sqlx::{ConnectOptions, PgPool, postgres::PgConnectOptions};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -60,20 +60,20 @@ async fn request(
 }
 
 #[tokio::test]
-#[ignore = "requires an empty, isolated MySQL database ending in _auth_test"]
+#[ignore = "requires an empty, isolated PostgreSQL database ending in _auth_test"]
 async fn better_auth_schema_supports_signup_login_sessions_and_verifications() {
     let url = std::env::var("BESOLAR_AUTH_TEST_URL").expect("isolated auth test database URL");
-    let options: MySqlConnectOptions = url.parse().expect("valid test database URL");
+    let options: PgConnectOptions = url.parse().expect("valid test database URL");
     assert!(
         options
             .get_database()
             .is_some_and(|name| name.ends_with("_auth_test"))
     );
-    let pool = MySqlPool::connect_with(options.disable_statement_logging())
+    let pool = PgPool::connect_with(options.disable_statement_logging())
         .await
         .unwrap();
     let tables: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()",
+        "SELECT COUNT(*) FROM information_schema.TABLES WHERE table_schema=current_schema()",
     )
     .fetch_one(&pool)
     .await
@@ -119,7 +119,7 @@ async fn better_auth_schema_supports_signup_login_sessions_and_verifications() {
         .expect("signup user id")
         .to_owned();
     assert!(signup["user"].get("password").is_none());
-    let stored_hash: String = sqlx::query_scalar("SELECT password FROM accounts WHERE user_id=?")
+    let stored_hash: String = sqlx::query_scalar("SELECT password FROM accounts WHERE user_id=$1")
         .bind(&user_id)
         .fetch_one(&pool)
         .await
@@ -156,7 +156,7 @@ async fn better_auth_schema_supports_signup_login_sessions_and_verifications() {
         signed_out.is_null(),
         "signed-out sessions must not identify a user"
     );
-    sqlx::query("UPDATE sessions SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE user_id=?")
+    sqlx::query("UPDATE sessions SET expires_at=CURRENT_TIMESTAMP - INTERVAL '1 hour' WHERE user_id=$1")
         .bind(&user_id)
         .execute(&pool)
         .await
@@ -185,15 +185,15 @@ async fn better_auth_schema_supports_signup_login_sessions_and_verifications() {
         .unwrap(),
         1
     );
-    let duplicate = sqlx::query("INSERT INTO users(id,email,email_verified,created_at,updated_at) VALUES('duplicate',?,FALSE,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+    let duplicate = sqlx::query("INSERT INTO users(id,email,email_verified,created_at,updated_at) VALUES('duplicate',$1,FALSE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
         .bind(email.to_uppercase()).execute(&pool).await;
     assert!(duplicate.is_err(), "email uniqueness must ignore case");
-    let orphan = sqlx::query("UPDATE accounts SET user_id='missing-user' WHERE user_id=?")
+    let orphan = sqlx::query("UPDATE accounts SET user_id='missing-user' WHERE user_id=$1")
         .bind(&user_id)
         .execute(&pool)
         .await;
     assert!(orphan.is_err());
-    sqlx::query("INSERT INTO sessions(id,user_id,token,expires_at,created_at,updated_at) VALUES('case-token',?,'CaseSensitiveSessionToken',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+    sqlx::query("INSERT INTO sessions(id,user_id,token,expires_at,created_at,updated_at) VALUES('case-token',$1,'CaseSensitiveSessionToken',CURRENT_TIMESTAMP+INTERVAL '1 hour',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
         .bind(&user_id).execute(&pool).await.unwrap();
     assert!(
         auth.store()
@@ -209,14 +209,14 @@ async fn better_auth_schema_supports_signup_login_sessions_and_verifications() {
             .unwrap()
             .is_some()
     );
-    sqlx::query("DELETE FROM users WHERE id=?")
+    sqlx::query("DELETE FROM users WHERE id=$1")
         .bind(&user_id)
         .execute(&pool)
         .await
         .unwrap();
     for table in ["accounts", "sessions"] {
         let count: i64 =
-            sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE user_id=?"))
+            sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE user_id=$1"))
                 .bind(&user_id)
                 .fetch_one(&pool)
                 .await

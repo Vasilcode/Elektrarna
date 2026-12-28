@@ -8,11 +8,11 @@ use backend::calculations::periods::parse_date;
 use bigdecimal::BigDecimal;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, MySqlPool};
+use sqlx::{FromRow, PgPool};
 
 use crate::measurement_api::access::{ApiError, Viewer, error};
 
-pub fn routes(pool: MySqlPool) -> Router {
+pub fn routes(pool: PgPool) -> Router {
     Router::new()
         .route("/api/bills", get(list).post(create))
         .route("/api/bills/{id}/update", post(update))
@@ -61,7 +61,7 @@ impl Values {
             )
         })?;
         let energy = input.energy_kwh.as_deref().map(str::trim).filter(|input| !input.is_empty())
-            .map(|input| decimal(input, 18, 12).filter(|value| value >= &0).ok_or_else(|| error(
+            .map(|input| decimal(input, 18, 12).filter(|value| value >= 0).ok_or_else(|| error(
                 StatusCode::BAD_REQUEST, "Za obračunano energijo vnesite nič ali več kWh z največ 12 decimalkami."
             ))).transpose()?;
         Ok(Self {
@@ -92,7 +92,7 @@ fn decimal(input: &str, max_integer: usize, max_fraction: usize) -> Option<BigDe
 
 #[derive(FromRow)]
 struct StoredBill {
-    id: u32,
+    id: i64,
     period_start: NaiveDate,
     period_end: NaiveDate,
     amount_eur: BigDecimal,
@@ -102,7 +102,7 @@ struct StoredBill {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Bill {
-    id: u32,
+    id: i64,
     from: NaiveDate,
     to: NaiveDate,
     days: i64,
@@ -133,13 +133,13 @@ struct Overview {
 }
 
 async fn list(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(viewer): Extension<Viewer>,
 ) -> Result<Json<Overview>, ApiError> {
     let user_id = owner(&viewer)?;
     let rows = sqlx::query_as::<_, StoredBill>(
         "SELECT id, period_start, period_end, amount_eur, energy_kwh FROM electricity_bills \
-         WHERE user_id=? ORDER BY period_end DESC, period_start DESC, id DESC",
+         WHERE user_id=$1 ORDER BY period_end DESC, period_start DESC, id DESC",
     )
     .bind(user_id)
     .fetch_all(&pool)
@@ -160,7 +160,7 @@ async fn list(
 }
 
 async fn create(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(viewer): Extension<Viewer>,
     body: Result<Json<Input>, JsonRejection>,
 ) -> Result<Json<Saved>, ApiError> {
@@ -168,9 +168,9 @@ async fn create(
 }
 
 async fn update(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(viewer): Extension<Viewer>,
-    Path(id): Path<u32>,
+    Path(id): Path<i64>,
     body: Result<Json<Input>, JsonRejection>,
 ) -> Result<Json<Saved>, ApiError> {
     save(&pool, owner(&viewer)?, Some(id), input(body)?).await
@@ -178,18 +178,18 @@ async fn update(
 
 #[derive(Serialize)]
 struct Saved {
-    id: u32,
+    id: i64,
 }
 
 async fn save(
-    pool: &MySqlPool,
+    pool: &PgPool,
     user_id: &str,
-    id: Option<u32>,
+    id: Option<i64>,
     input: Input,
 ) -> Result<Json<Saved>, ApiError> {
     let values = Values::parse(&input)?;
     let mut tx = pool.begin().await.map_err(unavailable)?;
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id=? FOR UPDATE")
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id=$1 FOR UPDATE")
         .bind(user_id)
         .fetch_optional(&mut *tx)
         .await
@@ -198,8 +198,8 @@ async fn save(
         return Err(sign_in());
     }
     if let Some(id) = id {
-        let present: Option<u32> = sqlx::query_scalar(
-            "SELECT id FROM electricity_bills WHERE id=? AND user_id=? FOR UPDATE",
+        let present: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM electricity_bills WHERE id=$1 AND user_id=$2 FOR UPDATE",
         )
         .bind(id)
         .bind(user_id)
@@ -214,8 +214,8 @@ async fn save(
     let energy = values.energy.map(|value| value.to_plain_string());
     if !input.allow_duplicate {
         let duplicate: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM electricity_bills WHERE user_id=? AND period_start=? \
-             AND period_end=? AND amount_eur=CAST(? AS DECIMAL(14,2)) AND (? IS NULL OR id<>?))",
+            "SELECT EXISTS(SELECT 1 FROM electricity_bills WHERE user_id=$1 AND period_start=$2 \
+             AND period_end=$3 AND amount_eur=CAST($4::text AS DECIMAL(14,2)) AND ($5::bigint IS NULL OR id<>$6))",
         )
         .bind(user_id)
         .bind(values.from)
@@ -234,32 +234,27 @@ async fn save(
         }
     }
     let id = if let Some(id) = id {
-        sqlx::query("UPDATE electricity_bills SET period_start=?, period_end=?, amount_eur=?, energy_kwh=? WHERE id=? AND user_id=?")
+        sqlx::query("UPDATE electricity_bills SET period_start=$1, period_end=$2, amount_eur=$3::text::numeric, energy_kwh=$4::text::numeric WHERE id=$5 AND user_id=$6")
             .bind(values.from).bind(values.to).bind(&amount).bind(&energy).bind(id).bind(user_id)
             .execute(&mut *tx).await.map_err(unavailable)?;
         id
     } else {
-        let inserted = sqlx::query("INSERT INTO electricity_bills (user_id, period_start, period_end, amount_eur, energy_kwh) VALUES (?,?,?,?,?)")
+        sqlx::query_scalar("INSERT INTO electricity_bills (user_id, period_start, period_end, amount_eur, energy_kwh) VALUES ($1,$2,$3,$4::text::numeric,$5::text::numeric) RETURNING id")
             .bind(user_id).bind(values.from).bind(values.to).bind(&amount).bind(&energy)
-            .execute(&mut *tx).await.map_err(unavailable)?;
-        u32::try_from(inserted.last_insert_id()).map_err(|_| {
-            error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Računa trenutno ni mogoče shraniti.",
-            )
-        })?
+            .fetch_one(&mut *tx).await.map_err(unavailable)?
+
     };
     tx.commit().await.map_err(unavailable)?;
     Ok(Json(Saved { id }))
 }
 
 async fn delete(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(viewer): Extension<Viewer>,
-    Path(id): Path<u32>,
+    Path(id): Path<i64>,
 ) -> Result<Json<Saved>, ApiError> {
     let user_id = owner(&viewer)?;
-    let deleted = sqlx::query("DELETE FROM electricity_bills WHERE id=? AND user_id=?")
+    let deleted = sqlx::query("DELETE FROM electricity_bills WHERE id=$1 AND user_id=$2")
         .bind(id)
         .bind(user_id)
         .execute(&pool)

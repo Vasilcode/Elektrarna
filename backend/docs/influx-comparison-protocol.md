@@ -11,7 +11,7 @@ Primerjamo MySQL 8.4 iz obstoječega preizkusa z InfluxDB 3 Core v lokalnem pilo
 
 ## Ponovitev lokalnega pilota
 
-Pripravi svežo izolirano instanco in okolje iz [navodil pilota](../../deploy/influx-pilot/README.md). Iz mape `backend` zaženi:
+Pripravi svežo izolirano instanco in okolje iz [navodil pilota](../../database/grafana/README.md). Iz mape `backend` zaženi:
 
 ```sh
 cargo run --locked --example influx_pilot -- seed

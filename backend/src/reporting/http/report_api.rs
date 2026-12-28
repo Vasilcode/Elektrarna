@@ -1,6 +1,7 @@
 use super::report_bundle_api;
 use crate::{
     authentication::integrity::SigningKey,
+    infrastructure::measurement_store::readings,
     measurement_api::{
         access::Viewer,
         measurements::{
@@ -22,14 +23,12 @@ use backend::reporting::{
     report_bundle_files, report_files,
     reports::{self, Grouping, ReportAccumulator, ReportMeter, SignedReport},
 };
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Europe::Ljubljana;
 use futures_util::TryStreamExt;
 use serde::Deserialize;
-use serde_json::Value;
 use sqlx::{
-    FromRow, MySqlPool,
-    types::{BigDecimal, Json as SqlJson},
+    PgPool,
 };
 use std::{collections::BTreeMap, process::Stdio};
 use tokio::sync::Semaphore;
@@ -38,9 +37,9 @@ type ApiError = (StatusCode, Json<ErrorResponse>);
 fn error(code: StatusCode, text: &'static str) -> ApiError {
     (code, Json(ErrorResponse { error: text }))
 }
-async fn meter(pool: &MySqlPool, id: u32) -> Result<Meter, ApiError> {
-    let row: Option<(u32, String)> = sqlx::query_as(
-        "SELECT id,COALESCE(NULLIF(TRIM(naziv),''),usage_point) FROM merilna_mesta WHERE id=?",
+async fn meter(pool: &PgPool, id: i64) -> Result<Meter, ApiError> {
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id,COALESCE(NULLIF(TRIM(naziv),''),usage_point) FROM merilna_mesta WHERE id=$1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -65,15 +64,8 @@ pub struct ReportQuery {
 fn default_grouping() -> Grouping {
     Grouping::Month
 }
-#[derive(FromRow)]
-struct Row {
-    reading_type: String,
-    cas_utc: NaiveDateTime,
-    vrednost: BigDecimal,
-    reading_qualities: Option<SqlJson<Value>>,
-}
 pub async fn report(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(key): Extension<SigningKey>,
     Path(raw): Path<String>,
     q: Result<Query<ReportQuery>, QueryRejection>,
@@ -93,7 +85,7 @@ pub async fn report(
     })?;
     let m = meter(&pool, id).await?;
     let p = acc.period.clone();
-    let mut rows=sqlx::query_as::<_,Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?) ORDER BY cas_utc,id").bind(id).bind(p.start.naive_utc()).bind(p.end.naive_utc()).bind(IMPORT_ENERGY).bind(EXPORT_ENERGY).fetch(&pool);
+    let mut rows = readings(&pool, id, p.start, p.end, &[IMPORT_ENERGY, EXPORT_ENERGY]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -181,7 +173,7 @@ fn attachment(
         })
 }
 pub async fn export_report(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(key): Extension<SigningKey>,
     Extension(viewer): Extension<Viewer>,
     Path(raw): Path<String>,
@@ -342,16 +334,8 @@ pub struct IntervalQuery {
     to: String,
     series: String,
 }
-#[derive(FromRow)]
-struct RawRow {
-    id: u64,
-    reading_type: String,
-    cas_utc: NaiveDateTime,
-    vrednost: BigDecimal,
-    reading_qualities: Option<SqlJson<Value>>,
-}
 pub async fn intervals(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Path(raw): Path<String>,
     q: Result<Query<IntervalQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
@@ -391,7 +375,7 @@ pub async fn intervals(
             "Trenutno se pripravlja drug izvoz. Poskusite znova čez trenutek.",
         )
     })?;
-    let mut stream=sqlx::query_as::<_,RawRow>("SELECT id,reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?,?) ORDER BY cas_utc,id").bind(id).bind(p.start.naive_utc()).bind(p.end.naive_utc()).bind(IMPORT_ENERGY).bind(EXPORT_ENERGY).bind(IMPORT_POWER).fetch(&pool);
+    let mut stream = readings(&pool, id, p.start, p.end, &[IMPORT_ENERGY, EXPORT_ENERGY, IMPORT_POWER]);
     let mut rows = Vec::new();
     let mut counts = BTreeMap::new();
     while let Some(row) = stream.try_next().await.map_err(|_| {
@@ -520,7 +504,7 @@ mod tests {
     #[tokio::test]
     async fn exported_snapshot_rejects_tampering_expiry_and_cross_meter_use() {
         let key = SigningKey::from_hex(&"0b".repeat(32)).unwrap();
-        let pool = MySqlPool::connect_lazy("mysql://test:test@127.0.0.1/test").unwrap();
+        let pool = PgPool::connect_lazy("postgres://test:test@127.0.0.1/test").unwrap();
         let viewer = Viewer {
             user_id: None,
             demo_enabled: true,

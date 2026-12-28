@@ -48,7 +48,9 @@ services:
       target: runtime
     restart: unless-stopped
     environment:
-      DATABASE_URL: "mysql://elektrarna:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.production}@mysql:3306/elektrarna"
+      DATABASE_URL: "postgres://elektrarna:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/elektrarna"
+      INFLUX_URL: "http://influxdb:8181"
+      INFLUX_TOKEN: "${INFLUX_TOKEN:-}"
       API_HMAC_KEY: "${API_HMAC_KEY:?Set API_HMAC_KEY in .env.production}"
       AUTH_SECRET: "${AUTH_SECRET:?Set AUTH_SECRET in .env.production}"
       AUTH_BASE_URL: "https://${APP_DOMAIN:?Set APP_DOMAIN in .env.production}"
@@ -59,8 +61,10 @@ services:
       DEMO_METERS_ENABLED: "false"
       REDIS_URL: "redis://redis:6379"
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
+      influxdb:
+        condition: service_started
       redis:
         condition: service_started
     healthcheck:
@@ -69,22 +73,27 @@ services:
       timeout: 5s
       retries: 18
 
-  mysql:
-    image: mysql:8.4
+  postgres:
+    image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      MYSQL_DATABASE: elektrarna
-      MYSQL_USER: elektrarna
-      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.production}"
-      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env.production}"
+      POSTGRES_DB: elektrarna
+      POSTGRES_USER: elektrarna
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
     volumes:
-      - mysql_data:/var/lib/mysql
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -Nse 'SELECT 1' > /dev/null 2>&1"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "elektrarna", "-d", "elektrarna"]
       interval: 5s
       timeout: 5s
-      retries: 30
-      start_period: 30s
+      retries: 20
+
+  influxdb:
+    image: influxdb:3.12.4-core
+    restart: unless-stopped
+    command: ["influxdb3", "serve", "--node-id=elektrarna-prod", "--object-store=file", "--data-dir=/var/lib/influxdb3/data"]
+    volumes:
+      - influx_data:/var/lib/influxdb3
 
   redis:
     image: redis:8-alpine
@@ -95,6 +104,7 @@ networks:
   web:
 
 volumes:
-  mysql_data:
+  postgres_data:
+  influx_data:
   caddy_data:
   caddy_config:

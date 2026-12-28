@@ -1,6 +1,6 @@
 # Sprejemni preizkus Grafane in Elektrarna Lite
 
-Uporabi ločen lokalni pilot in merilno mesto `pilot-1`. V [navodilih pilota](../../deploy/influx-pilot/README.md) sta opisana zagon in nalaganje sintetičnih operativnih dogodkov. Dnevne meritve naloži in preveri z ukazoma `seed` in `verify-native` v primeru `influx_pilot`, pri vsakem z ustreznima datumoma `--from` in `--to`.
+Uporabi ločen lokalni pilot in merilno mesto `pilot-1`. V [navodilih pilota](../../database/grafana/README.md) sta opisana zagon in nalaganje sintetičnih operativnih dogodkov. Dnevne meritve naloži in preveri z ukazoma `seed` in `verify-native` v primeru `influx_pilot`, pri vsakem z ustreznima datumoma `--from` in `--to`.
 
 ## Kontrolni primeri
 

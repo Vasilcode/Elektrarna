@@ -67,7 +67,7 @@ Na ločeni kopiji prvotnega volumna se je napaka ponovila. InfluxDB je preskoči
 
 ## Sintetični dogodki uvoza
 
-Po zagonu izoliranega pilota lahko v isto pilotsko bazo naložite še [vzorec uvozov](fixtures/import-operations.lp). Iz mape `deploy/influx-pilot` zaženite:
+Po zagonu izoliranega pilota lahko v isto pilotsko bazo naložite še [vzorec uvozov](../influxdb/fixtures/import-operations.lp). Iz korena repozitorija zaženite:
 
 ```sh
 (
@@ -76,7 +76,7 @@ Po zagonu izoliranega pilota lahko v isto pilotsko bazo naložite še [vzorec uv
   test -n "$influx_token"
   curl --fail --silent --show-error \
     --header "Authorization: Bearer $influx_token" \
-    --data-binary @deploy/influx-pilot/fixtures/import-operations.lp \
+    --data-binary @database/influxdb/fixtures/import-operations.lp \
     'http://127.0.0.1:18181/api/v3/write_lp?db=elektrarna_pilot&precision=nanosecond'
 )
 ```
@@ -90,7 +90,7 @@ V izolirano pilotsko bazo naložite finančni vzorec in dogodke uvoza po navodil
 Iz korena projekta zaženite:
 
 ```sh
-python3 deploy/influx-pilot/check-dashboards.py
+python3 database/grafana/check-dashboards.py
 ```
 
 Preizkus bere skrbniško geslo iz lokalnega `backend/.env.storage` in pošilja zahteve na `127.0.0.1`. Preveri zavrnitev anonimnega dostopa, časovne meje in ujemanje prikazov, prazne meritve, finančne vrednosti ter operativne dogodke. Za ločen testni zagon lahko podate `--port` in `--env-file`.

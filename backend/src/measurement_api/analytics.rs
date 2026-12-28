@@ -1,3 +1,4 @@
+use crate::infrastructure::measurement_store::readings;
 use super::{
     access::MeasurementRevision,
     measurements::{
@@ -24,10 +25,9 @@ use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
 use chrono_tz::Europe::Ljubljana;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::{
-    Connection, Executor, FromRow, MySql, MySqlConnection, MySqlPool,
-    types::{BigDecimal, Json as SqlJson},
+    Connection, Executor, Postgres, PgConnection, PgPool,
+    types::BigDecimal,
 };
 
 use crate::infrastructure::analytics_cache::AnalyticsCache;
@@ -62,7 +62,7 @@ pub struct NightResponse {
     interval_minutes: u16,
     timestamp_meaning: &'static str,
     value_basis: &'static str,
-    division_decimal_places: u32,
+    division_decimal_places: i64,
     start_utc: String,
     end_utc: String,
     start_hour: u8,
@@ -72,7 +72,7 @@ pub struct NightResponse {
 }
 
 pub async fn night(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -94,8 +94,8 @@ pub async fn night(
 }
 
 pub(crate) async fn read_night(
-    pool: &MySqlPool,
-    id: u32,
+    pool: &PgPool,
+    id: i64,
     q: NightQuery,
 ) -> Result<Json<NightResponse>, ApiError> {
     let period = periods::date_range(&q.from, &q.to).map_err(period_error)?;
@@ -109,8 +109,7 @@ pub(crate) async fn read_night(
             },
         )?;
     let meter = meter(pool, id).await?;
-    let mut rows = sqlx::query_as::<_, Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?) ORDER BY cas_utc,id")
-        .bind(id).bind(period.start.naive_utc()).bind(period.end.naive_utc()).bind(CODES[0]).bind(CODES[1]).fetch(pool);
+    let mut rows = readings(pool, id, period.start, period.end, &[CODES[0], CODES[1]]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -158,8 +157,8 @@ fn calculation_error() -> ApiError {
     )
 }
 async fn in_measurement_snapshot<T>(
-    pool: &MySqlPool,
-    read: impl AsyncFnOnce(&mut MySqlConnection) -> Result<T, ApiError>,
+    pool: &PgPool,
+    read: impl AsyncFnOnce(&mut PgConnection) -> Result<T, ApiError>,
 ) -> Result<T, ApiError> {
     let unavailable = |_| {
         error(
@@ -168,12 +167,12 @@ async fn in_measurement_snapshot<T>(
         )
     };
     let mut connection = pool.acquire().await.map_err(unavailable)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    sqlx::query("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *connection)
         .await
         .map_err(unavailable)?;
     let mut transaction = connection
-        .begin_with("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        .begin_with("START TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(unavailable)?;
     let result = read(&mut transaction).await?;
@@ -195,11 +194,11 @@ fn window(period: &Period) -> Result<CalculationWindow, ApiError> {
         .map_err(|_| calculation_error())
 }
 async fn meter<'a>(
-    executor: impl Executor<'a, Database = MySql>,
-    id: u32,
+    executor: impl Executor<'a, Database = Postgres>,
+    id: i64,
 ) -> Result<Meter, ApiError> {
-    let row: Option<(u32, String)> = sqlx::query_as(
-        "SELECT id,COALESCE(NULLIF(TRIM(naziv),''),usage_point) FROM merilna_mesta WHERE id=?",
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id,COALESCE(NULLIF(TRIM(naziv),''),usage_point) FROM merilna_mesta WHERE id=$1",
     )
     .bind(id)
     .fetch_optional(executor)
@@ -236,25 +235,16 @@ pub struct Availability {
     series: Vec<AvailabilitySeries>,
 }
 pub async fn availability(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Path(raw): Path<String>,
 ) -> Result<Json<Availability>, ApiError> {
     let id = parse_meter_id(&raw)?;
     let meter = meter(&pool, id).await?;
-    let mut query = sqlx::query_as::<_, (String, Option<NaiveDateTime>, Option<NaiveDateTime>)>(
-        "SELECT ? AS reading_type,MIN(cas_utc),MAX(cas_utc) FROM meritve WHERE merilno_mesto_id=? AND reading_type=? \
-         UNION ALL SELECT ?,MIN(cas_utc),MAX(cas_utc) FROM meritve WHERE merilno_mesto_id=? AND reading_type=? \
-         UNION ALL SELECT ?,MIN(cas_utc),MAX(cas_utc) FROM meritve WHERE merilno_mesto_id=? AND reading_type=?",
-    );
-    for code in CODES {
-        query = query.bind(code).bind(id).bind(code);
-    }
-    let rows = query.fetch_all(&pool).await.map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Razpoložljivosti meritev ni mogoče prebrati.",
-        )
-    })?;
+    let rows = sqlx::query_as::<_, (String, Option<NaiveDateTime>, Option<NaiveDateTime>)>(
+        "SELECT register, first_time, last_time FROM measurement_ranges WHERE meter_id=$1 ORDER BY register",
+    ).bind(id).fetch_all(&pool).await.map_err(|_| error(
+        StatusCode::INTERNAL_SERVER_ERROR, "Razpoložljivosti meritev ni mogoče prebrati.",
+    ))?;
     let series: Vec<_> = rows
         .into_iter()
         .filter_map(|(code, first, last)| {
@@ -351,13 +341,6 @@ pub struct AnalyticsResponse {
     summary: AnalyticsSummary,
     buckets: Vec<AnalyticsBucket>,
 }
-#[derive(FromRow)]
-struct Row {
-    reading_type: String,
-    cas_utc: NaiveDateTime,
-    vrednost: BigDecimal,
-    reading_qualities: Option<SqlJson<Value>>,
-}
 struct BucketState {
     calculators: [SeriesCalculator; 3],
 }
@@ -417,7 +400,7 @@ fn period_error(e: PeriodError) -> ApiError {
     error(StatusCode::BAD_REQUEST, text)
 }
 pub async fn analytics(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Path(raw): Path<String>,
     query: Result<Query<AnalyticsQuery>, QueryRejection>,
 ) -> Result<Json<AnalyticsResponse>, ApiError> {
@@ -428,7 +411,7 @@ pub async fn analytics(
 }
 
 pub async fn cached_analytics(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -457,8 +440,8 @@ fn parse_analytics_query(
 }
 
 async fn analytics_for_period(
-    pool: &MySqlPool,
-    id: u32,
+    pool: &PgPool,
+    id: i64,
     query: AnalyticsQuery,
     period: Period,
 ) -> Result<Json<AnalyticsResponse>, ApiError> {
@@ -473,8 +456,8 @@ struct AnalyticsComputation {
 }
 
 async fn read_analytics(
-    connection: &mut MySqlConnection,
-    id: u32,
+    connection: &mut PgConnection,
+    id: i64,
     query: AnalyticsQuery,
     period: Period,
     parts: Vec<periods::Bucket>,
@@ -499,8 +482,8 @@ async fn read_analytics(
 }
 
 async fn scan_analytics(
-    connection: &mut MySqlConnection,
-    id: u32,
+    connection: &mut PgConnection,
+    id: i64,
     period: &Period,
     parts: &[periods::Bucket],
     collect_buckets: bool,
@@ -511,8 +494,7 @@ async fn scan_analytics(
     let mut output = Vec::with_capacity(if collect_buckets { parts.len() } else { 0 });
     let mut index = 0;
     let mut state = BucketState::new(&parts[0].period)?;
-    let mut rows=sqlx::query_as::<_,Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?,?) ORDER BY cas_utc,id")
-        .bind(id).bind(period.start.naive_utc()).bind(period.end.naive_utc()).bind(CODES[0]).bind(CODES[1]).bind(CODES[2]).fetch(&mut *connection);
+    let mut rows = readings(&mut *connection, id, period.start, period.end, &[CODES[0], CODES[1], CODES[2]]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -594,8 +576,8 @@ struct MonthlyAnalytics {
 }
 
 async fn monthly_analytics(
-    connection: &mut MySqlConnection,
-    id: u32,
+    connection: &mut PgConnection,
+    id: i64,
     from: String,
     to: String,
 ) -> Result<MonthlyAnalytics, ApiError> {
@@ -633,7 +615,7 @@ pub struct ComparisonMetric {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComparisonResponse {
-    meter_id: u32,
+    meter_id: i64,
     from: String,
     to: String,
     previous_from: String,
@@ -721,7 +703,7 @@ fn comparison_metrics(
     Ok(metrics)
 }
 pub async fn comparison(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -751,8 +733,8 @@ pub async fn comparison(
 }
 
 pub(crate) async fn read_comparison(
-    connection: &mut MySqlConnection,
-    id: u32,
+    connection: &mut PgConnection,
+    id: i64,
     q: ComparisonQuery,
 ) -> Result<Json<ComparisonResponse>, ApiError> {
     let a = periods::date_range(&q.from, &q.to).map_err(period_error)?;
@@ -899,29 +881,29 @@ mod comparison_tests {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
-    use sqlx::mysql::MySqlConnectOptions;
+    use sqlx::postgres::PgConnectOptions;
 
     #[tokio::test]
-    #[ignore = "requires an empty, isolated MySQL database ending in _snapshot_test"]
+    #[ignore = "requires an empty, isolated PostgreSQL database ending in _snapshot_test"]
     async fn concurrent_import_does_not_change_the_values_seen_inside_one_calculation() {
         let url =
             std::env::var("BESOLAR_SNAPSHOT_TEST_URL").expect("isolated snapshot database URL");
-        let options: MySqlConnectOptions = url.parse().expect("valid test database URL");
+        let options: PgConnectOptions = url.parse().expect("valid test database URL");
         assert!(
             options
                 .get_database()
                 .is_some_and(|name| name.ends_with("_snapshot_test"))
         );
-        let pool = MySqlPool::connect_with(options).await.unwrap();
+        let pool = PgPool::connect_with(options).await.unwrap();
         let tables: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()",
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE table_schema=current_schema()",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(tables, 0, "test database must be empty");
         sqlx::raw_sql(
-            "CREATE TABLE snapshot_sample (energy DECIMAL(40,20) NOT NULL) ENGINE=InnoDB; \
+            "CREATE TABLE snapshot_sample (energy DECIMAL(40,20) NOT NULL); \
              INSERT INTO snapshot_sample (energy) VALUES (10);",
         )
         .execute(&pool)
@@ -971,11 +953,11 @@ pub struct ProfileResponse {
     timezone: &'static str,
     interval_minutes: u16,
     value_basis: &'static str,
-    division_decimal_places: u32,
+    division_decimal_places: i64,
     groups: Vec<calculations::profile::ProfileGroup>,
 }
 pub async fn profile(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -992,8 +974,8 @@ pub async fn profile(
 }
 
 pub(crate) async fn read_profile(
-    pool: &MySqlPool,
-    id: u32,
+    pool: &PgPool,
+    id: i64,
     q: ProfileQuery,
 ) -> Result<Json<ProfileResponse>, ApiError> {
     let period = periods::date_range(&q.from, &q.to).map_err(period_error)?;
@@ -1005,8 +987,7 @@ pub(crate) async fn read_profile(
         start,
         end: start + Duration::hours(1),
     })?;
-    let mut rows=sqlx::query_as::<_,Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?) ORDER BY cas_utc,id")
-        .bind(id).bind(period.start.naive_utc()).bind(period.end.naive_utc()).bind(CODES[0]).bind(CODES[1]).fetch(pool);
+    let mut rows = readings(pool, id, period.start, period.end, &[CODES[0], CODES[1]]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1095,7 +1076,7 @@ pub struct DurationResponse {
     series: Vec<calculations::duration::DurationSeries>,
 }
 pub async fn duration_curve(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -1119,8 +1100,8 @@ pub async fn duration_curve(
 }
 
 pub(crate) async fn read_duration(
-    pool: &MySqlPool,
-    id: u32,
+    pool: &PgPool,
+    id: i64,
     q: DurationQuery,
 ) -> Result<Json<DurationResponse>, ApiError> {
     let period = periods::date_range(&q.from, &q.to).map_err(period_error)?;
@@ -1138,8 +1119,7 @@ pub(crate) async fn read_duration(
         start,
         end: start + Duration::hours(1),
     })?;
-    let mut rows=sqlx::query_as::<_,Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?) ORDER BY cas_utc,id")
-        .bind(id).bind(period.start.naive_utc()).bind(period.end.naive_utc()).bind(CODES[0]).bind(CODES[1]).fetch(pool);
+    let mut rows = readings(pool, id, period.start, period.end, &[CODES[0], CODES[1]]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1229,7 +1209,7 @@ pub struct SeasonsResponse {
     seasons: Vec<SeasonalResult>,
 }
 pub async fn seasons(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -1250,8 +1230,8 @@ pub async fn seasons(
 }
 
 pub(crate) async fn read_seasons(
-    connection: &mut MySqlConnection,
-    id: u32,
+    connection: &mut PgConnection,
+    id: i64,
     q: ProfileQuery,
 ) -> Result<Json<SeasonsResponse>, ApiError> {
     let windows = calculations::seasons::windows(&q.from, &q.to).map_err(period_error)?;
@@ -1332,7 +1312,7 @@ pub struct FinanceResponse {
     valuation: calculations::finance::EnergyValuation,
 }
 pub async fn finance(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -1411,7 +1391,7 @@ pub struct FinanceReportResponse {
     report: calculations::finance_report::Report,
 }
 pub async fn finance_report(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Path(raw): Path<String>,
     payload: Result<
         Json<calculations::finance_report::ReportInput>,
@@ -1432,8 +1412,8 @@ pub async fn finance_report(
 }
 
 pub(crate) async fn read_finance_report(
-    connection: &mut MySqlConnection,
-    id: u32,
+    connection: &mut PgConnection,
+    id: i64,
     q: calculations::finance_report::ReportInput,
 ) -> Result<Json<FinanceReportResponse>, ApiError> {
     let slices=calculations::finance_report::plan(&q).map_err(|_|error(StatusCode::BAD_REQUEST,"Cenik mora brez vrzeli ali prekrivanja pokriti celotno obdobje. Netiranje zahteva eno cenovno obdobje in potrditev celotnega obračunskega obdobja."))?;
@@ -1507,7 +1487,7 @@ pub struct QualityResponse {
     series: Vec<QualitySeries>,
 }
 pub async fn quality(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Extension(cache): Extension<AnalyticsCache>,
     Extension(revision): Extension<MeasurementRevision>,
     Path(raw): Path<String>,
@@ -1529,8 +1509,8 @@ pub async fn quality(
 }
 
 pub(crate) async fn read_quality(
-    pool: &MySqlPool,
-    id: u32,
+    pool: &PgPool,
+    id: i64,
     q: QualityQuery,
 ) -> Result<Json<QualityResponse>, ApiError> {
     let period = periods::date_range(&q.from, &q.to).map_err(period_error)?;
@@ -1541,8 +1521,7 @@ pub(crate) async fn read_quality(
         std::array::from_fn(|i| calculations::quality::QualityRollup::new(w, kind(i)));
     let mut index = 0;
     let mut state = BucketState::new(&parts[0].period)?;
-    let mut rows=sqlx::query_as::<_,Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?,?) ORDER BY cas_utc,id")
-        .bind(id).bind(period.start.naive_utc()).bind(period.end.naive_utc()).bind(CODES[0]).bind(CODES[1]).bind(CODES[2]).fetch(pool);
+    let mut rows = readings(pool, id, period.start, period.end, &[CODES[0], CODES[1], CODES[2]]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1629,7 +1608,7 @@ pub struct PatternResponse {
     reference_end_utc: String,
     method: &'static str,
     value_basis: &'static str,
-    division_decimal_places: u32,
+    division_decimal_places: i64,
     lookback_days: u16,
     minimum_reference_days: u8,
     fence_multiplier: &'static str,
@@ -1643,7 +1622,7 @@ pub struct PatternResponse {
     groups: Vec<calculations::patterns::PatternGroup>,
 }
 pub async fn patterns(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Path(raw): Path<String>,
     query: Result<Query<PatternQuery>, QueryRejection>,
 ) -> Result<Json<PatternResponse>, ApiError> {
@@ -1672,8 +1651,7 @@ pub async fn patterns(
         start,
         end: start + Duration::hours(1),
     })?;
-    let mut rows=sqlx::query_as::<_,Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?) ORDER BY cas_utc,id")
-        .bind(id).bind(reference_start.naive_utc()).bind(end_utc.naive_utc()).bind(CODES[0]).bind(CODES[1]).fetch(&pool);
+    let mut rows = readings(&pool, id, reference_start, end_utc, &[CODES[0], CODES[1]]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1810,7 +1788,7 @@ pub struct InsightsResponse {
     report: calculations::insights::InsightReport,
 }
 pub async fn insights(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Path(raw): Path<String>,
     query: Result<Query<InsightsQuery>, QueryRejection>,
 ) -> Result<Json<InsightsResponse>, ApiError> {
@@ -1841,8 +1819,7 @@ pub async fn insights(
     let reference_from = accumulator.reference_from.clone();
     let reference_to = accumulator.reference_to.clone();
     let meter = meter(&pool, id).await?;
-    let mut rows = sqlx::query_as::<_, Row>("SELECT reading_type,cas_utc,vrednost,reading_qualities FROM meritve FORCE INDEX (idx_meritve_mesto_cas) WHERE merilno_mesto_id=? AND cas_utc>? AND cas_utc<=? AND reading_type IN (?,?) ORDER BY cas_utc,id")
-        .bind(id).bind(history.start.naive_utc()).bind(history.end.naive_utc()).bind(CODES[0]).bind(CODES[1]).fetch(&pool);
+    let mut rows = readings(&pool, id, history.start, history.end, &[CODES[0], CODES[1]]);
     while let Some(row) = rows.try_next().await.map_err(|_| {
         error(
             StatusCode::INTERNAL_SERVER_ERROR,

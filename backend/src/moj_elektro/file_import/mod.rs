@@ -11,7 +11,7 @@ use axum::{
 use chrono::{NaiveDate, TimeDelta, Utc};
 use chrono_tz::Europe::Ljubljana;
 use serde::Serialize;
-use sqlx::MySqlPool;
+use sqlx::PgPool;
 
 use super::{
     MojElektro,
@@ -43,8 +43,8 @@ struct Preview {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
-    meter_id: u32,
-    readings: u32,
+    meter_id: i64,
+    readings: i64,
     last_imported_date: Option<NaiveDate>,
 }
 
@@ -154,16 +154,16 @@ fn file_store_error(err: StoreError) -> ApiError {
     }
 }
 
-async fn persist(pool: &MySqlPool, owner: &str, file: Parsed) -> Result<Saved, StoreError> {
+async fn persist(pool: &PgPool, owner: &str, file: Parsed) -> Result<Saved, StoreError> {
     let mut tx = pool.begin().await?;
-    sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id=? FOR UPDATE")
+    sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id=$1 FOR UPDATE")
         .bind(owner)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::NotFound)?;
     let eimm = &file.summary.eimm;
-    let previous: Option<(u32, String)> = sqlx::query_as(
-        "SELECT meter_id, gsrn FROM moj_elektro_file_meters WHERE user_id=? AND eimm=? FOR UPDATE",
+    let previous: Option<(i64, String)> = sqlx::query_as(
+        "SELECT meter_id, gsrn FROM moj_elektro_file_meters WHERE user_id=$1 AND eimm=$2 FOR UPDATE",
     )
     .bind(owner)
     .bind(eimm)
@@ -185,7 +185,7 @@ async fn persist(pool: &MySqlPool, owner: &str, file: Parsed) -> Result<Saved, S
         )
         .await?;
         sqlx::query(
-            "INSERT INTO moj_elektro_file_meters (meter_id,user_id,eimm,gsrn) VALUES (?,?,?,?)",
+            "INSERT INTO moj_elektro_file_meters (meter_id,user_id,eimm,gsrn) VALUES ($1,$2,$3,$4)",
         )
         .bind(id)
         .bind(owner)
@@ -198,9 +198,9 @@ async fn persist(pool: &MySqlPool, owner: &str, file: Parsed) -> Result<Saved, S
     store::write_readings(&mut tx, meter_id, &file.readings).await?;
     sqlx::query(
         "INSERT INTO uvozi (merilno_mesto_id,datum_od,datum_do,zacetek,konec,status,stevilo_meritev,obdelano_do) \
-         VALUES (?,?,?,UTC_TIMESTAMP(),UTC_TIMESTAMP(),'uspesen',?,?)",
+         VALUES ($1,$2,$3,(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),'uspesen',$4,$5)",
     ).bind(meter_id).bind(file.summary.from).bind(file.summary.to)
-        .bind(file.summary.readings).bind(file.summary.to).execute(&mut *tx).await?;
+        .bind(i64::from(file.summary.readings)).bind(file.summary.to).execute(&mut *tx).await?;
     tx.commit().await?;
     let last_imported_date = file
         .readings
@@ -216,7 +216,7 @@ async fn persist(pool: &MySqlPool, owner: &str, file: Parsed) -> Result<Saved, S
         });
     Ok(Saved {
         meter_id,
-        readings: file.summary.readings,
+        readings: i64::from(file.summary.readings),
         last_imported_date,
     })
 }

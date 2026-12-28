@@ -119,7 +119,7 @@ Naloge z različnimi lastniki datotek tečejo vzporedno. Valova E in F lahko nap
 ## Stanje lokalnega preverjanja
 
 - **MySQL:** sintetično kopijo smo obnovili po izgubi testne tabele in na novem volumnu. Obe obnovi sta ohranili tudi najmanjšo pozitivno in največjo vrednost v testnem polju `DECIMAL(40,20)`. [Vaja obnove](../../deploy/restore-rehearsal.md)
-- **InfluxDB:** ponovitev vzorčnega dne je na svežem volumnu ohranila 287 odčitkov tudi po ponovnem zagonu. Obstoječi pilotni volumen je ob ponovnem vpisu vrnil napako WAL. Neposredno in razdeljeno letno branje sta se na svežem sintetičnem naboru ujemala. Izbira izdaje za večletne poizvedbe ostaja odprta. [Rezultati pilota](../../deploy/influx-pilot/README.md#preverjanje-ponovljivega-vpisa) · [Primerjalni preizkus](influx-comparison-protocol.md)
+- **InfluxDB:** ponovitev vzorčnega dne je na svežem volumnu ohranila 287 odčitkov tudi po ponovnem zagonu. Obstoječi pilotni volumen je ob ponovnem vpisu vrnil napako WAL. Neposredno in razdeljeno letno branje sta se na svežem sintetičnem naboru ujemala. Izbira izdaje za večletne poizvedbe ostaja odprta. [Rezultati pilota](../../database/grafana/README.md#preverjanje-ponovljivega-vpisa) · [Primerjalni preizkus](influx-comparison-protocol.md)
 - **Model meritev:** opredeljeni so zahteve za natančne vrednosti, pozne popravke, preverjanje pravic in dosledne posnetke za branje iz obeh virov. [Pogodba virov](measurement-source-contract.md)
 - **Poročila:** prek produkcijske gradnje SvelteKit smo na ločenem MySQL pripravili in prenesli poročilo Lite. Po ponovnem zagonu Rust strežnika in spremembi izvorne meritve je bil ponovni prenos CSV bajtno enak. [Preverjanje analitike](analytics-validation.md#dokončana-razširitev-poročil-litepro)
 

@@ -27,7 +27,8 @@ impl TokenKey {
         Ok(Self(std::sync::Arc::new(LessSafeKey::new(key))))
     }
 
-    pub fn seal(&self, meter_id: u32, token: &[u8]) -> Result<Vec<u8>, ()> {
+    pub fn seal(&self, meter_id: i64, token: &[u8]) -> Result<Vec<u8>, ()> {
+        let meter_id = u32::try_from(meter_id).map_err(|_| ())?;
         let mut nonce = [0; NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).map_err(|_| ())?;
         let mut encrypted = token.to_vec();
@@ -41,7 +42,8 @@ impl TokenKey {
         Ok([nonce.as_slice(), &encrypted].concat())
     }
 
-    pub fn open(&self, meter_id: u32, token: &[u8]) -> Result<Zeroizing<Vec<u8>>, ()> {
+    pub fn open(&self, meter_id: i64, token: &[u8]) -> Result<Zeroizing<Vec<u8>>, ()> {
+        let meter_id = u32::try_from(meter_id).map_err(|_| ())?;
         let nonce =
             Nonce::try_assume_unique_for_key(token.get(..NONCE_LEN).ok_or(())?).map_err(|_| ())?;
         let mut data = Zeroizing::new(token[NONCE_LEN..].to_vec());

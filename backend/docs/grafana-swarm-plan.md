@@ -4,15 +4,15 @@
 
 Na istem sintetičnem dnevu pripravimo interni pregled Grafane in primerljiv dnevni pregled v Elektrarna Lite. Uporabnik razbere prevzem, oddajo, najvišjo povprečno intervalno moč in popolnost meritev. Operativna nadzorna plošča ekipi pokaže stanje uvoza na ločenih sintetičnih dogodkih. Trenutni lokalni pilot ima en vzorčni števec, Grafana pa še nima produkcijskega vira operativnih dogodkov.
 
-Izhodišča so [razvojni načrt](elektrarna-si-roadmap.md), [podatkovna pogodba](measurement-contract.md), [pogodba obeh virov](measurement-source-contract.md) in [lokalni pilot](../../deploy/influx-pilot/README.md).
+Izhodišča so [razvojni načrt](elektrarna-si-roadmap.md), [podatkovna pogodba](measurement-contract.md), [pogodba obeh virov](measurement-source-contract.md) in [lokalni pilot](../../database/grafana/README.md).
 
 ## Ekipe in lastništvo
 
 | Ekipa | Model in prva naloga | Rezultat |
 |---|---|---|
-| Grafana · dnevne meritve | DeepSeek Flash izboljša `deploy/influx-pilot/dashboards/meter.json`. | Usklajena časovna os, energija in moč v ločenih enotah, jasna konica ter vidne vrzeli. |
-| Grafana · stanje uvozov | Flint izdela `deploy/influx-pilot/dashboards/import-operations.json`. | Zadnja meritev, zadnji uspešen uvoz, zamik ter stanja uspeh, napaka in prazno obdobje. |
-| Grafana · testni operativni dogodki | Hy4 Flash pripravi `deploy/influx-pilot/fixtures/import-operations.lp`. | Ponovljivi sintetični dogodki za operativni pregled. |
+| Grafana · dnevne meritve | DeepSeek Flash izboljša `database/grafana/dashboards/meter.json`. | Usklajena časovna os, energija in moč v ločenih enotah, jasna konica ter vidne vrzeli. |
+| Grafana · stanje uvozov | Flint izdela `database/grafana/dashboards/import-operations.json`. | Zadnja meritev, zadnji uspešen uvoz, zamik ter stanja uspeh, napaka in prazno obdobje. |
+| Grafana · testni operativni dogodki | Hy4 Flash pripravi `database/influxdb/fixtures/import-operations.lp`. | Ponovljivi sintetični dogodki za operativni pregled. |
 | InfluxDB · vzdržljivost | Iceman ločeno preveri obnašanje pri ponovnem zagonu in napaki WAL. | Rezultat s točno različico, postopkom in mejo ugotovitve. |
 | Izračuni · ujemanje | MiMo Flash preveri SQL, natančne vrednosti ter pomladni in jesenski premik ure. | Kontrolna matrika z dokazljivimi pričakovanji za ničlo, vrzel, oznako in konico. |
 | Elektrarna Lite · prikaz dneva | Muse Ember dodela obstoječi `measurement-chart.svelte`. | Dostopna izbira intervala z miško, dotikom in tipkovnico ter jasni enoti. |

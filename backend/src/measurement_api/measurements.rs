@@ -9,14 +9,13 @@ use backend::calculations::energy::{
     CalculationWindow, EnergyBalance, SeriesCalculator, SeriesKind, SeriesStatistics,
     energy_balance,
 };
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Europe::Ljubljana;
 use futures_util::TryStreamExt;
 use serde_json::Value;
-use sqlx::{
-    FromRow, MySqlPool,
-    types::{BigDecimal, Json as SqlJson},
-};
+use sqlx::PgPool;
+
+use crate::infrastructure::measurement_store::{Reading as MeasurementRow, readings};
 
 use super::models::{
     DailyMeasurementsQuery, DailyMeasurementsResponse, ErrorResponse, Measurement,
@@ -34,21 +33,13 @@ struct DayWindow {
     end: DateTime<Utc>,
 }
 
-#[derive(FromRow)]
-struct MeasurementRow {
-    id: u64,
-    reading_type: String,
-    cas_utc: NaiveDateTime,
-    vrednost: BigDecimal,
-    reading_qualities: Option<SqlJson<Value>>,
-}
 
 fn api_error(status: StatusCode, message: &'static str) -> ApiError {
     (status, Json(ErrorResponse { error: message }))
 }
 
-pub(crate) fn parse_meter_id(raw: &str) -> Result<u32, ApiError> {
-    raw.parse::<u32>().ok().filter(|id| *id > 0).ok_or_else(|| {
+pub(crate) fn parse_meter_id(raw: &str) -> Result<i64, ApiError> {
+    raw.parse::<i64>().ok().filter(|id| (1..=i64::from(u32::MAX)).contains(id)).ok_or_else(|| {
         api_error(
             StatusCode::BAD_REQUEST,
             "ID merilnega mesta mora biti pozitivno celo število.",
@@ -231,7 +222,7 @@ fn group_measurements(rows: Vec<MeasurementRow>) -> Vec<MeasurementSeries> {
 }
 
 pub async fn list_measurements(
-    State(pool): State<MySqlPool>,
+    State(pool): State<PgPool>,
     Path(raw_id): Path<String>,
     query: Result<Query<DailyMeasurementsQuery>, QueryRejection>,
 ) -> Result<Json<DailyMeasurementsResponse>, ApiError> {
@@ -244,9 +235,9 @@ pub async fn list_measurements(
     })?;
     let window = day_window(&query.date)?;
 
-    let meter: Option<(u32, String)> = sqlx::query_as(
+    let meter: Option<(i64, String)> = sqlx::query_as(
         "SELECT id, COALESCE(NULLIF(TRIM(naziv), ''), usage_point) AS name \
-         FROM merilna_mesta WHERE id = ?",
+         FROM merilna_mesta WHERE id = $1",
     )
     .bind(meter_id)
     .fetch_optional(&pool)
@@ -260,15 +251,7 @@ pub async fn list_measurements(
     let (id, name) =
         meter.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Merilno mesto ne obstaja."))?;
 
-    let mut rows = sqlx::query_as::<_, MeasurementRow>(
-        "SELECT id, reading_type, cas_utc, vrednost, reading_qualities \
-         FROM meritve WHERE merilno_mesto_id = ? AND cas_utc > ? AND cas_utc <= ? \
-         ORDER BY reading_type, cas_utc, id",
-    )
-    .bind(meter_id)
-    .bind(window.start.naive_utc())
-    .bind(window.end.naive_utc())
-    .fetch(&pool);
+    let mut rows = readings(&pool, meter_id, window.start, window.end, &[]);
     let calculation_window =
         CalculationWindow::new(window.start.timestamp(), window.end.timestamp(), 900).map_err(
             |_| {
@@ -306,6 +289,7 @@ pub async fn list_measurements(
 mod tests {
     use super::*;
     use serde_json::json;
+    use sqlx::types::Json as SqlJson;
 
     #[test]
     fn normal_day_has_correct_utc_boundaries() {
@@ -406,7 +390,7 @@ mod tests {
 
     #[tokio::test]
     async fn database_failure_returns_a_safe_json_error() {
-        let pool = MySqlPool::connect_lazy("mysql://test:test@127.0.0.1/test").unwrap();
+        let pool = PgPool::connect_lazy("postgres://test:test@127.0.0.1/test").unwrap();
         pool.close().await;
         let result = list_measurements(
             State(pool),

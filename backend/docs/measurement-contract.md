@@ -4,9 +4,9 @@ V odseku 1 smo 1. decembra 2026 pregledali lokalno testno bazo ter opredelili po
 
 ## Dokazi in ponovitev pregleda
 
-- `../audit/measurement-contract.json`: strojno berljiva definicija trenutnega vira.
+- `../../database/influxdb/measurement-contract.json`: strojno berljiva definicija trenutnega vira.
 - `measurement-audit.json`: agregirani rezultati pregleda testne baze, brez identifikatorjev naročnikov, žetonov ali prijavnih podatkov.
-- `../audit/measurements.sql`: ponovljiv pregled brez pisanja v bazo. Iz korena projekta zaženemo `./dev audit`; izhod so zapisi JSON po vrsticah. SHA-256 pregledane javne OpenAPI specifikacije je shranjen v poročilu.
+ - `./dev audit`: pregled razpoložljivosti po merilnem mestu in registru.
 - Aktivno shemo določajo migracije: `vrednost` je `DECIMAL(40,20)`, tuji ključ varuje merilno mesto in enolični indeks varuje kombinacijo mesta, vrste in časa. Izvirni SQL dump ostane arhiv prvotne sheme.
 
 ## Potrjeni pomen meritev

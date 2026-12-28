@@ -58,7 +58,7 @@ impl AnalyticsCache {
 
     pub async fn response<T: Serialize>(
         &self,
-        meter_id: u32,
+        meter_id: i64,
         revision: Option<&[u8]>,
         analysis: impl std::fmt::Display,
         compute: impl AsyncFnOnce() -> Result<Json<T>, ApiError>,
@@ -67,7 +67,7 @@ impl AnalyticsCache {
             return Ok(compute().await?.into_response());
         };
         let key = format!(
-            "elektrarna:analytics:v1:{meter_id}:{}:{analysis}",
+            "elektrarna:analytics:v3:{meter_id}:{}:{analysis}",
             hex::encode(revision)
         );
         match timeout(CACHE_TIMEOUT, connection.get::<_, Option<Vec<u8>>>(&key)).await {
@@ -89,18 +89,17 @@ impl AnalyticsCache {
         // never serializes concurrent requests behind one flight.
         let flight = self.flight(&key);
         let _flight = flight.lock().await;
-        match timeout(CACHE_TIMEOUT, connection.get::<_, Option<Vec<u8>>>(&key)).await {
-            Ok(Ok(Some(body))) => {
-                tracing::debug!(
-                    target: "backend::cache",
-                    result = "hit_after_wait",
-                    key = %key,
-                    bytes = body.len(),
-                    "analytics cache"
-                );
-                return Ok(json_response(body));
-            }
-            _ => {}
+        if let Ok(Ok(Some(body))) =
+            timeout(CACHE_TIMEOUT, connection.get::<_, Option<Vec<u8>>>(&key)).await
+        {
+            tracing::debug!(
+                target: "backend::cache",
+                result = "hit_after_wait",
+                key = %key,
+                bytes = body.len(),
+                "analytics cache"
+            );
+            return Ok(json_response(body));
         }
 
         let started = Instant::now();

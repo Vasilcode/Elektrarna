@@ -33,23 +33,24 @@ jobs:
           BUILD_TARGET: node
 
   backend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # Reduce memory use when linking the test binaries.
+      CARGO_PROFILE_TEST_DEBUG: '0'
     defaults:
       run:
         working-directory: backend
     services:
-      mysql:
-        image: mysql:8.4
+      postgres:
+        image: postgres:17-alpine
         env:
-          MYSQL_ROOT_PASSWORD: ci-root-password
-          MYSQL_DATABASE: elektrarna_moj_elektro_test
-          MYSQL_USER: elektrarna_ci
-          MYSQL_PASSWORD: ci-test-password
+          POSTGRES_PASSWORD: ci-test-password
+          POSTGRES_DB: elektrarna_auth_test
         ports:
-          - 3306/tcp
+          - 5432/tcp
         options: >-
-          --health-cmd="mysqladmin ping --host=127.0.0.1 --silent"
+          --health-cmd="pg_isready -U postgres -d elektrarna_auth_test"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=15
@@ -57,19 +58,43 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.93.1 --profile minimal
-      - run: cargo +1.93.1 test --locked --all-targets
-      - run: cargo +1.93.1 test --locked --bin backend owner_can_import_refresh_and_export_while_other_accounts_are_denied -- --ignored
-        env:
-          BESOLAR_MOJ_ELEKTRO_TEST_URL: mysql://elektrarna_ci:ci-test-password@127.0.0.1:${{ job.services.mysql.ports[3306] }}/elektrarna_moj_elektro_test
-      - name: Create isolated report test schema
-        env:
-          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+      - name: Install native Rust dependencies
         run: |
-          docker exec -i "$MYSQL_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root' <<'SQL'
-          CREATE DATABASE elektrarna_report_bundle_test;
-          GRANT ALL PRIVILEGES ON elektrarna_report_bundle_test.* TO 'elektrarna_ci'@'%';
-          SQL
-      - run: cargo +1.93.1 test --locked --bin backend prepared_report_exports_across_connections_and_enforces_scope_and_expiry -- --ignored
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libicu-dev libssl-dev pkg-config
+          icu_version=$(pkg-config --modversion icu-uc)
+          printf 'RUST_ICU_MAJOR_VERSION_NUMBER=%s\nRUST_ICU_LINK_SEARCH_DIR=%s\n' \
+            "${icu_version%%.*}" "$(pkg-config --variable=libdir icu-uc)" >> "$GITHUB_ENV"
+      - name: Install project Rust toolchain
+        run: rustup install
+      - run: cargo test --locked --all-targets
+      - run: cargo test --locked --bin backend auth_schema::tests -- --ignored
         env:
-          BESOLAR_REPORT_BUNDLE_TEST_URL: mysql://elektrarna_ci:ci-test-password@127.0.0.1:${{ job.services.mysql.ports[3306] }}/elektrarna_report_bundle_test
+          BESOLAR_AUTH_TEST_URL: postgres://postgres:ci-test-password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/elektrarna_auth_test
+      - name: Prepare isolated databases for integration tests
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres elektrarna_moj_elektro_test
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres elektrarna_report_bundle_test
+          docker run --rm -d --name elektrarna-ci-influx -p 127.0.0.1:18181:8181 influxdb:3.12.4-core \
+            influxdb3 serve --node-id=elektrarna-ci --object-store=file --data-dir=/var/lib/influxdb3/data
+          for attempt in $(seq 1 30); do
+            if token=$(docker exec elektrarna-ci-influx influxdb3 create token --admin --format json | jq -er .token); then
+              break
+            fi
+            sleep 1
+          done
+          test -n "$token"
+          echo "::add-mask::$token"
+          docker exec -e INFLUXDB3_AUTH_TOKEN="$token" elektrarna-ci-influx influxdb3 create database elektrarna_import_test
+          docker exec -e INFLUXDB3_AUTH_TOKEN="$token" elektrarna-ci-influx influxdb3 create database elektrarna_reports_test
+          printf 'INFLUX_URL=http://127.0.0.1:18181\nINFLUX_TOKEN=%s\n' "$token" >> "$GITHUB_ENV"
+      - run: cargo test --locked --bin backend owner_can_import_refresh_and_export_while_other_accounts_are_denied -- --ignored
+        env:
+          BESOLAR_MOJ_ELEKTRO_TEST_URL: postgres://postgres:ci-test-password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/elektrarna_moj_elektro_test
+          INFLUX_DATABASE: elektrarna_import_test
+      - run: cargo test --locked --bin backend prepared_report_exports_across_connections_and_enforces_scope_and_expiry -- --ignored
+        env:
+          BESOLAR_REPORT_BUNDLE_TEST_URL: postgres://postgres:ci-test-password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/elektrarna_report_bundle_test
+          INFLUX_DATABASE: elektrarna_reports_test

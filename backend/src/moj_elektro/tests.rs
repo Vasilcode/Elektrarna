@@ -7,7 +7,7 @@ use axum::{
 };
 use chrono::NaiveDate;
 use serde_json::{Value, json};
-use sqlx::{ConnectOptions, mysql::MySqlConnectOptions};
+use sqlx::{ConnectOptions, postgres::PgConnectOptions};
 use tower::ServiceExt;
 
 use super::*;
@@ -100,27 +100,28 @@ async fn wait_for(app: &Router, key: &SigningKey, cookie: &str, expected: &str) 
 }
 
 #[tokio::test]
-#[ignore = "requires an empty, isolated MySQL database ending in _moj_elektro_test"]
+#[ignore = "requires an empty, isolated PostgreSQL database ending in _moj_elektro_test"]
 async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     let url = std::env::var("BESOLAR_MOJ_ELEKTRO_TEST_URL").unwrap();
-    let options: MySqlConnectOptions = url.parse().unwrap();
+    let options: PgConnectOptions = url.parse().unwrap();
     assert!(
         options
             .get_database()
             .unwrap()
             .ends_with("_moj_elektro_test")
     );
-    let pool = MySqlPool::connect_with(options.clone().disable_statement_logging())
+    let pool = PgPool::connect_with(options.clone().disable_statement_logging())
         .await
         .unwrap();
     let tables: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()",
+        "SELECT COUNT(*) FROM information_schema.TABLES WHERE table_schema=current_schema()",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(tables, 0, "test database must be empty");
     migrations::run(&pool).await.unwrap();
+    crate::infrastructure::measurement_store::configure().unwrap();
 
     let mutation = Arc::new(AtomicU32::new(0));
     let provider_app = Router::new()
@@ -231,7 +232,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{response}");
-    let meter = response["meterId"].as_u64().unwrap();
+    let meter = response["meterId"].as_i64().unwrap();
     let done = wait_for(&app, &signing_key, &owner, "uspesen").await;
     assert_eq!(done["readings"], 3);
     assert_eq!(done["autoRefresh"], true);
@@ -239,7 +240,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     assert_eq!(done["lastImportedDate"], done["from"]);
     assert!(!done.to_string().contains(TOKEN));
     let encrypted: Vec<u8> =
-        sqlx::query_scalar("SELECT encrypted_token FROM moj_elektro_connections WHERE meter_id=?")
+        sqlx::query_scalar("SELECT encrypted_token FROM moj_elektro_connections WHERE meter_id=$1")
             .bind(meter)
             .fetch_one(&pool)
             .await
@@ -284,15 +285,15 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     assert_eq!(status, StatusCode::OK, "{before}");
     assert!(before.to_string().contains("0.12345678901234567891"));
     if let Some(client) = &config.redis {
-        let revision: Vec<u8> =
-            sqlx::query_scalar("SELECT measurements_revision FROM merilna_mesta WHERE id=?")
+        let revision: sqlx::types::Uuid =
+            sqlx::query_scalar("SELECT measurements_revision FROM merilna_mesta WHERE id=$1")
                 .bind(meter)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         let key = format!(
             "elektrarna:analytics:v1:{meter}:{}:seasons:{date}:{date}",
-            hex::encode(revision)
+            hex::encode(revision.as_bytes())
         );
         let mut redis = client.get_multiplexed_async_connection().await.unwrap();
         let body: Vec<u8> = redis::cmd("GET")
@@ -396,11 +397,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
         StatusCode::ACCEPTED
     );
     wait_for(&app, &signing_key, &owner, "uspesen").await;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meritve WHERE merilno_mesto_id=?")
-        .bind(meter)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count = measurement_count(&pool,meter).await;
     assert_eq!(count, 3);
     let (status, after, _) = call(&app, &signing_key, &season_path, None, Some(&owner)).await;
     assert_eq!(status, StatusCode::OK, "{after}");
@@ -414,7 +411,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     );
 
     sqlx::query(
-        "UPDATE moj_elektro_connections SET next_refresh_at=UTC_TIMESTAMP() WHERE meter_id=?",
+        "UPDATE moj_elektro_connections SET next_refresh_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE meter_id=$1",
     )
     .bind(meter)
     .execute(&pool)
@@ -423,7 +420,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     service.start_scheduler();
     tokio::time::timeout(Duration::from_secs(8), async {
         while sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM uvozi WHERE merilno_mesto_id=? AND status='uspesen'",
+            "SELECT COUNT(*) FROM uvozi WHERE merilno_mesto_id=$1 AND status='uspesen'",
         )
         .bind(meter)
         .fetch_one(&pool)
@@ -436,12 +433,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
     })
     .await
     .unwrap();
-    scheduler_resumes_after_partial_and_empty_windows(
-        &service,
-        meter.try_into().unwrap(),
-        &mutation,
-    )
-    .await;
+    scheduler_resumes_after_partial_and_empty_windows(&service, meter, &mutation).await;
     assert_eq!(
         call(
             &app,
@@ -455,7 +447,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
         StatusCode::OK
     );
     let cleared: (Option<Vec<u8>>, Option<chrono::NaiveDateTime>) = sqlx::query_as(
-        "SELECT encrypted_token,next_refresh_at FROM moj_elektro_connections WHERE meter_id=?",
+        "SELECT encrypted_token,next_refresh_at FROM moj_elektro_connections WHERE meter_id=$1",
     )
     .bind(meter)
     .fetch_one(&pool)
@@ -487,7 +479,7 @@ async fn owner_can_import_refresh_and_export_while_other_accounts_are_denied() {
 
 async fn scheduler_resumes_after_partial_and_empty_windows(
     service: &MojElektro,
-    meter: u32,
+    meter: i64,
     mutation: &AtomicU32,
 ) {
     let pool = &service.pool;
@@ -497,8 +489,8 @@ async fn scheduler_resumes_after_partial_and_empty_windows(
     let original_end = original_start + Days::new(20);
     let saved_through = original_start + Days::new(6);
     sqlx::query(
-        "UPDATE uvozi SET datum_od=?, datum_do=?, obdelano_do=?, status='napaka' \
-         WHERE merilno_mesto_id=? ORDER BY id LIMIT 1",
+        "UPDATE uvozi SET datum_od=$1, datum_do=$2, obdelano_do=$3, status='napaka' \
+         WHERE id=(SELECT id FROM uvozi WHERE merilno_mesto_id=$4 ORDER BY id LIMIT 1)",
     )
     .bind(original_start)
     .bind(original_end)
@@ -510,7 +502,7 @@ async fn scheduler_resumes_after_partial_and_empty_windows(
 
     let scheduled_next = || async {
         sqlx::query(
-            "UPDATE moj_elektro_connections SET next_refresh_at=UTC_TIMESTAMP() WHERE meter_id=?",
+            "UPDATE moj_elektro_connections SET next_refresh_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE meter_id=$1",
         )
         .bind(meter)
         .execute(pool)
@@ -539,8 +531,8 @@ async fn scheduler_resumes_after_partial_and_empty_windows(
     assert!(outcome.is_ok());
     store::finish(pool, &retry, outcome).await.unwrap();
     let (status, through, after_seconds): (String, NaiveDate, i64) = sqlx::query_as(
-        "SELECT u.status, u.obdelano_do, TIMESTAMPDIFF(SECOND, u.konec, c.next_refresh_at) \
-         FROM uvozi u JOIN moj_elektro_connections c ON c.meter_id=u.merilno_mesto_id WHERE u.id=?",
+        "SELECT u.status, u.obdelano_do, EXTRACT(EPOCH FROM (c.next_refresh_at - u.konec))::bigint \
+         FROM uvozi u JOIN moj_elektro_connections c ON c.meter_id=u.merilno_mesto_id WHERE u.id=$1",
     )
     .bind(retry.id)
     .fetch_one(pool)
@@ -720,10 +712,10 @@ async fn verify_google_handshake(app: &Router, key: &SigningKey) {
 async fn verify_file_import(
     app: &Router,
     key: &SigningKey,
-    pool: &MySqlPool,
+    pool: &PgPool,
     owner: &str,
     other: &str,
-    api_meter: u64,
+    api_meter: i64,
 ) {
     let csv = format!(
         "Merilno mesto;GSRN MM;Časovna značka;Energija A+;Energija A-\n\
@@ -788,7 +780,7 @@ async fn verify_file_import(
     let (status, result) = upload("file-import", &csv, Some(owner), Some(proof)).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["lastImportedDate"], "2024-04-16");
-    let meter = result["meterId"].as_u64().unwrap();
+    let meter = result["meterId"].as_i64().unwrap();
     assert_ne!(meter, api_meter);
     assert_eq!(
         upload("file-import", &csv, Some(owner), Some(proof))
@@ -796,11 +788,7 @@ async fn verify_file_import(
             .1["meterId"],
         meter
     );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meritve WHERE merilno_mesto_id=?")
-        .bind(meter)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let count = measurement_count(pool,meter).await;
     assert_eq!(count, 2);
     let owner_meters = call(app, key, "/api/meters", None, Some(owner)).await.1;
     assert!(
@@ -878,4 +866,15 @@ fn scheduled_refresh_resumes_the_first_gap_in_bounded_windows() {
         ),
         (day(17), day(24))
     );
+}
+
+
+async fn measurement_count(pool: &PgPool, meter: i64) -> usize {
+    use futures_util::TryStreamExt;
+    let (first,last): (chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
+        "SELECT min(first_time),max(last_time) FROM measurement_ranges WHERE meter_id=$1"
+    ).bind(meter).fetch_one(pool).await.unwrap();
+    crate::infrastructure::measurement_store::readings(pool, meter,
+        first.and_utc() - chrono::Duration::seconds(1), last.and_utc(), &[])
+        .try_collect::<Vec<_>>().await.unwrap().len()
 }

@@ -6,7 +6,9 @@ services:
       context: ./backend
       target: development
     environment:
-      DATABASE_URL: "mysql://${MYSQL_USER:?Use ./dev}:${MYSQL_PASSWORD:?Use ./dev}@mysql:3306/${MYSQL_DATABASE:?Use ./dev}"
+      DATABASE_URL: "postgres://elektrarna:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/elektrarna"
+      INFLUX_URL: "http://influxdb:8181"
+      INFLUX_TOKEN: "${INFLUX_TOKEN:-}"
       API_HMAC_KEY: "${API_HMAC_KEY:?Use ./dev}"
       AUTH_SECRET: "${AUTH_SECRET:?Use ./dev}"
       AUTH_BASE_URL: "${AUTH_BASE_URL:-http://localhost:5180}"
@@ -35,8 +37,10 @@ services:
       - ./backend/Cargo.lock:/app/Cargo.lock:ro
       - backend_target:/app/target
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
+      influxdb:
+        condition: service_started
       redis:
         condition: service_started
     healthcheck:
@@ -77,36 +81,16 @@ services:
     image: redis:8-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
 
-  mysql:
-    image: mysql:8.4
-    environment:
-      MYSQL_DATABASE: "${MYSQL_DATABASE:?Use ./dev}"
-      MYSQL_USER: "${MYSQL_USER:?Use ./dev}"
-      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Use ./dev}"
-      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Use ./dev}"
-    ports:
-      - "127.0.0.1:3307:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
-      - ./elektrarna_si_demo.sql.gz:/docker-entrypoint-initdb.d/10-demo.sql.gz:ro
-    healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -Nse 'SELECT COUNT(*) FROM merilna_mesta' > /dev/null 2>&1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-      start_period: 60s
-
   postgres:
     image: postgres:17-alpine
     environment:
       POSTGRES_DB: elektrarna
       POSTGRES_USER: elektrarna
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Use ./dev storage}"
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./backend/migrations-postgres/0001_relational.sql:/docker-entrypoint-initdb.d/10-relational.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U elektrarna -d elektrarna"]
       interval: 3s
@@ -139,11 +123,10 @@ services:
       - "127.0.0.1:13000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
-      - ./deploy/influx-pilot/provisioning:/etc/grafana/provisioning:ro
-      - ./deploy/influx-pilot/dashboards:/var/lib/grafana/dashboards:ro
+      - ./database/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./database/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
 volumes:
-  mysql_data:
   backend_target:
   postgres_data:
   influx_data:

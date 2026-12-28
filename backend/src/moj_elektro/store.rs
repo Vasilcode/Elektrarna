@@ -1,6 +1,6 @@
 use chrono::{Days, NaiveDate, NaiveDateTime, Utc};
 use serde::Serialize;
-use sqlx::{FromRow, MySql, MySqlConnection, MySqlPool, QueryBuilder, types::Json};
+use sqlx::{FromRow, PgConnection, PgPool, };
 use zeroize::Zeroizing;
 
 use super::{Provider, ProviderError, TokenKey, last_full_day, provider::Reading};
@@ -12,24 +12,24 @@ pub(super) const MAX_METERS: i64 = 20;
 
 #[derive(FromRow)]
 pub struct Connection {
-    pub meter_id: u32,
+    pub meter_id: i64,
     pub eimm: String,
     pub gsrn: String,
     pub encrypted_token: Option<Vec<u8>>,
     pub next_refresh_at: Option<NaiveDateTime>,
-    pub last_import_id: Option<u64>,
+    pub last_import_id: Option<i64>,
 }
 
 #[derive(FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
-    pub meter_id: u32,
+    pub meter_id: i64,
     pub eimm: String,
     pub auto_refresh: bool,
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
     pub processed_through: Option<NaiveDate>,
-    pub readings: Option<u32>,
+    pub readings: Option<i64>,
     pub status: Option<String>,
     pub message: Option<String>,
     #[serde(skip)]
@@ -41,8 +41,8 @@ pub struct Overview {
 }
 
 pub struct Job {
-    pub meter_id: u32,
-    pub id: u64,
+    pub meter_id: i64,
+    pub id: i64,
     pub from: NaiveDate,
     pub to: NaiveDate,
     pub eimm: String,
@@ -69,15 +69,15 @@ impl From<sqlx::Error> for StoreError {
     }
 }
 
-pub async fn overview(pool: &MySqlPool, owner: &str) -> Result<Vec<Overview>, StoreError> {
+pub async fn overview(pool: &PgPool, owner: &str) -> Result<Vec<Overview>, StoreError> {
     Ok(sqlx::query_as(
         "SELECT c.meter_id, c.eimm, (c.next_refresh_at IS NOT NULL AND c.encrypted_token IS NOT NULL) AS auto_refresh, \
-         u.datum_od AS `from`, u.datum_do AS `to`, u.obdelano_do AS processed_through, u.stevilo_meritev AS readings, \
-         CASE WHEN u.status='v_teku' AND u.zacetek <= UTC_TIMESTAMP() - INTERVAL 30 MINUTE THEN 'prekinjen' ELSE u.status END AS status, \
+         u.datum_od AS \"from\", u.datum_do AS \"to\", u.obdelano_do AS processed_through, u.stevilo_meritev AS readings, \
+         CASE WHEN u.status='v_teku' AND u.zacetek <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '30 minutes' THEN 'prekinjen' ELSE u.status END AS status, \
          u.napaka AS message, c.last_success_at, u.last_reading_utc, \
-         (SELECT MAX(m.cas_utc) FROM meritve m WHERE m.merilno_mesto_id=c.meter_id) AS latest \
+         (SELECT MAX(m.last_time) FROM measurement_ranges m WHERE m.meter_id=c.meter_id) AS latest \
          FROM moj_elektro_connections c LEFT JOIN uvozi u ON u.id=c.last_import_id \
-         WHERE c.user_id=? ORDER BY c.meter_id",
+         WHERE c.user_id=$1 ORDER BY c.meter_id",
     ).bind(owner).fetch_all(pool).await?)
 }
 
@@ -85,7 +85,7 @@ const SELECT_CONNECTION: &str = "SELECT meter_id, eimm, gsrn, encrypted_token, n
     FROM moj_elektro_connections";
 
 pub async fn link(
-    pool: &MySqlPool,
+    pool: &PgPool,
     owner: &str,
     eimm: &str,
     gsrn: &str,
@@ -94,13 +94,13 @@ pub async fn link(
     save: Option<&TokenKey>,
 ) -> Result<Job, StoreError> {
     let mut tx = pool.begin().await?;
-    sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id=? FOR UPDATE")
+    sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id=$1 FOR UPDATE")
         .bind(owner)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::NotFound)?;
     let previous: Option<Connection> = sqlx::query_as(&format!(
-        "{SELECT_CONNECTION} WHERE user_id=? AND eimm=? FOR UPDATE"
+        "{SELECT_CONNECTION} WHERE user_id=$1 AND eimm=$2 FOR UPDATE"
     ))
     .bind(owner)
     .bind(eimm)
@@ -117,7 +117,7 @@ pub async fn link(
         }
         let meter_id = create_meter(&mut tx, owner, &format!("Merilno mesto {eimm}")).await?;
         sqlx::query(
-            "INSERT INTO moj_elektro_connections (meter_id, user_id, eimm, gsrn) VALUES (?,?,?,?)",
+            "INSERT INTO moj_elektro_connections (meter_id, user_id, eimm, gsrn) VALUES ($1,$2,$3,$4)",
         )
         .bind(meter_id)
         .bind(owner)
@@ -140,8 +140,8 @@ pub async fn link(
         .map_err(|_| StoreError::Unavailable)?;
     let job = claim(&mut tx, conn, from, to, token, false).await?;
     sqlx::query(
-        "UPDATE moj_elektro_connections SET encrypted_token=?, \
-         next_refresh_at=IF(? IS NULL, NULL, UTC_TIMESTAMP() + INTERVAL 1 DAY) WHERE meter_id=?",
+        "UPDATE moj_elektro_connections SET encrypted_token=$1, \
+         next_refresh_at=CASE WHEN $2::bytea IS NULL THEN NULL ELSE (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '1 day' END WHERE meter_id=$3",
     )
     .bind(&encrypted)
     .bind(&encrypted)
@@ -152,9 +152,9 @@ pub async fn link(
     Ok(job)
 }
 
-pub(super) async fn owned_meters(db: &mut MySqlConnection, owner: &str) -> Result<i64, StoreError> {
+pub(super) async fn owned_meters(db: &mut PgConnection, owner: &str) -> Result<i64, StoreError> {
     Ok(
-        sqlx::query_scalar("SELECT COUNT(*) FROM merilna_mesta WHERE owner_user_id=?")
+        sqlx::query_scalar("SELECT COUNT(*) FROM merilna_mesta WHERE owner_user_id=$1")
             .bind(owner)
             .fetch_one(&mut *db)
             .await?,
@@ -162,22 +162,20 @@ pub(super) async fn owned_meters(db: &mut MySqlConnection, owner: &str) -> Resul
 }
 
 pub(super) async fn create_meter(
-    db: &mut MySqlConnection,
+    db: &mut PgConnection,
     owner: &str,
     name: &str,
-) -> Result<u32, StoreError> {
-    let customer = sqlx::query("INSERT INTO narocniki (naziv) VALUES ('Moj Elektro')")
-        .execute(&mut *db)
-        .await?
-        .last_insert_id();
-    let meter = sqlx::query(
-        "INSERT INTO merilna_mesta (usage_point, narocnik_id, naziv, owner_user_id) VALUES (CONCAT('me:', UUID()), ?, ?, ?)",
-    ).bind(customer).bind(name).bind(owner).execute(&mut *db).await?.last_insert_id();
-    u32::try_from(meter).map_err(|_| StoreError::Unavailable)
+) -> Result<i64, StoreError> {
+    let customer: i64 = sqlx::query_scalar("INSERT INTO narocniki (naziv) VALUES ('Moj Elektro') RETURNING id")
+        .fetch_one(&mut *db).await?;
+    Ok(sqlx::query_scalar("INSERT INTO merilna_mesta (usage_point, narocnik_id, naziv, owner_user_id)
+        VALUES ('me:' || gen_random_uuid()::text, $1, $2, $3) RETURNING id")
+        .bind(customer).bind(name).bind(owner).fetch_one(&mut *db).await?)
+
 }
 
 async fn claim(
-    db: &mut MySqlConnection,
+    db: &mut PgConnection,
     conn: Connection,
     from: NaiveDate,
     to: NaiveDate,
@@ -186,18 +184,19 @@ async fn claim(
 ) -> Result<Job, StoreError> {
     if let Some(id) = conn.last_import_id {
         let active: bool = sqlx::query_scalar(
-            "SELECT status='v_teku' AND zacetek > UTC_TIMESTAMP() - INTERVAL ? MINUTE FROM uvozi WHERE id=?",
+            "SELECT status='v_teku' AND zacetek > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - ($1::bigint * INTERVAL '1 minute') FROM uvozi WHERE id=$2",
         ).bind(LEASE_MINUTES).bind(id).fetch_one(&mut *db).await?;
         if active {
             return Err(StoreError::Busy);
         }
-        sqlx::query("UPDATE uvozi SET status='prekinjen', konec=UTC_TIMESTAMP() WHERE id=? AND status='v_teku'")
+        sqlx::query("UPDATE uvozi SET status='prekinjen', konec=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE id=$1 AND status='v_teku'")
             .bind(id).execute(&mut *db).await?;
     }
-    let id = sqlx::query(
-        "INSERT INTO uvozi (merilno_mesto_id, datum_od, datum_do, zacetek) VALUES (?,?,?,UTC_TIMESTAMP())",
-    ).bind(conn.meter_id).bind(from).bind(to).execute(&mut *db).await?.last_insert_id();
-    sqlx::query("UPDATE moj_elektro_connections SET last_import_id=? WHERE meter_id=?")
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO uvozi (merilno_mesto_id, datum_od, datum_do) VALUES ($1,$2,$3) RETURNING id",
+    ).bind(conn.meter_id).bind(from).bind(to).fetch_one(&mut *db).await?;
+
+    sqlx::query("UPDATE moj_elektro_connections SET last_import_id=$1 WHERE meter_id=$2")
         .bind(id)
         .bind(conn.meter_id)
         .execute(&mut *db)
@@ -215,9 +214,9 @@ async fn claim(
 }
 
 pub async fn import(
-    pool: &MySqlPool,
+    pool: &PgPool,
     owner: &str,
-    meter: u32,
+    meter: i64,
     from: NaiveDate,
     to: NaiveDate,
     token: Option<reqwest::header::HeaderValue>,
@@ -225,7 +224,7 @@ pub async fn import(
 ) -> Result<Job, StoreError> {
     let mut tx = pool.begin().await?;
     let conn: Connection = sqlx::query_as(&format!(
-        "{SELECT_CONNECTION} WHERE user_id=? AND meter_id=? FOR UPDATE"
+        "{SELECT_CONNECTION} WHERE user_id=$1 AND meter_id=$2 FOR UPDATE"
     ))
     .bind(owner)
     .bind(meter)
@@ -263,14 +262,14 @@ pub fn header_token(value: &[u8]) -> Option<reqwest::header::HeaderValue> {
 }
 
 pub async fn stop(
-    pool: &MySqlPool,
+    pool: &PgPool,
     owner: &str,
-    meter: u32,
+    meter: i64,
     disconnect: bool,
 ) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
     let conn: Connection = sqlx::query_as(&format!(
-        "{SELECT_CONNECTION} WHERE user_id=? AND meter_id=? FOR UPDATE"
+        "{SELECT_CONNECTION} WHERE user_id=$1 AND meter_id=$2 FOR UPDATE"
     ))
     .bind(owner)
     .bind(meter)
@@ -278,20 +277,20 @@ pub async fn stop(
     .await?
     .ok_or(StoreError::NotFound)?;
     if let Some(id) = conn.last_import_id {
-        sqlx::query("UPDATE uvozi SET status='preklican', konec=UTC_TIMESTAMP() WHERE id=? AND status='v_teku'")
+        sqlx::query("UPDATE uvozi SET status='preklican', konec=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE id=$1 AND status='v_teku'")
             .bind(id).execute(&mut *tx).await?;
     }
     if disconnect {
-        sqlx::query("UPDATE moj_elektro_connections SET encrypted_token=NULL, next_refresh_at=NULL WHERE meter_id=?")
+        sqlx::query("UPDATE moj_elektro_connections SET encrypted_token=NULL, next_refresh_at=NULL WHERE meter_id=$1")
             .bind(meter).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())
 }
 
-pub async fn due_meters(pool: &MySqlPool) -> Result<Vec<u32>, StoreError> {
+pub async fn due_meters(pool: &PgPool) -> Result<Vec<i64>, StoreError> {
     Ok(sqlx::query_scalar(
-        "SELECT meter_id FROM moj_elektro_connections WHERE next_refresh_at<=UTC_TIMESTAMP() \
+        "SELECT meter_id FROM moj_elektro_connections WHERE next_refresh_at<=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') \
          AND encrypted_token IS NOT NULL ORDER BY next_refresh_at LIMIT 32",
     )
     .fetch_all(pool)
@@ -299,13 +298,13 @@ pub async fn due_meters(pool: &MySqlPool) -> Result<Vec<u32>, StoreError> {
 }
 
 pub async fn scheduled(
-    pool: &MySqlPool,
-    meter: u32,
+    pool: &PgPool,
+    meter: i64,
     key: &TokenKey,
 ) -> Result<Option<Job>, StoreError> {
     let mut tx = pool.begin().await?;
     let Some(conn): Option<Connection> =
-        sqlx::query_as(&format!("{SELECT_CONNECTION} WHERE meter_id=? FOR UPDATE"))
+        sqlx::query_as(&format!("{SELECT_CONNECTION} WHERE meter_id=$1 FOR UPDATE"))
             .bind(meter)
             .fetch_optional(&mut *tx)
             .await?
@@ -321,7 +320,7 @@ pub async fn scheduled(
     let token = match stored_token(&conn, Some(key)) {
         Ok(token) => token,
         Err(_) => {
-            sqlx::query("UPDATE moj_elektro_connections SET next_refresh_at=UTC_TIMESTAMP()+INTERVAL 1 DAY WHERE meter_id=?")
+            sqlx::query("UPDATE moj_elektro_connections SET next_refresh_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')+INTERVAL '1 day' WHERE meter_id=$1")
                 .bind(meter).execute(&mut *tx).await?;
             tx.commit().await?;
             return Err(StoreError::NeedsToken);
@@ -330,7 +329,7 @@ pub async fn scheduled(
     let latest = last_full_day();
     let recent_start = latest - Days::new(RECENT_REFRESH_DAYS - 1);
     let first_import = sqlx::query_scalar::<_, NaiveDate>(
-        "SELECT datum_od FROM uvozi WHERE merilno_mesto_id=? ORDER BY id LIMIT 1",
+        "SELECT datum_od FROM uvozi WHERE merilno_mesto_id=$1 ORDER BY id LIMIT 1",
     )
     .bind(meter)
     .fetch_optional(&mut *tx)
@@ -338,7 +337,7 @@ pub async fn scheduled(
     let start = first_import.unwrap_or(recent_start).min(recent_start);
     let fetched = sqlx::query_as::<_, (NaiveDate, NaiveDate)>(
         "SELECT datum_od, obdelano_do FROM uvozi \
-         WHERE merilno_mesto_id=? AND datum_od<? AND obdelano_do>=? ORDER BY datum_od",
+         WHERE merilno_mesto_id=$1 AND datum_od<$2 AND obdelano_do>=$3 ORDER BY datum_od",
     )
     .bind(meter)
     .bind(recent_start)
@@ -347,7 +346,7 @@ pub async fn scheduled(
     .await?;
     let (from, to) = scheduled_window(start, latest, fetched);
     let job = claim(&mut tx, conn, from, to, token, true).await?;
-    sqlx::query("UPDATE moj_elektro_connections SET next_refresh_at=UTC_TIMESTAMP()+INTERVAL 30 MINUTE WHERE meter_id=?")
+    sqlx::query("UPDATE moj_elektro_connections SET next_refresh_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')+INTERVAL '30 minutes' WHERE meter_id=$1")
         .bind(meter).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Some(job))
@@ -377,9 +376,9 @@ pub(super) fn scheduled_window(
     )
 }
 
-pub async fn active(pool: &MySqlPool, job: &Job) -> Result<bool, StoreError> {
+pub async fn active(pool: &PgPool, job: &Job) -> Result<bool, StoreError> {
     Ok(
-        sqlx::query_scalar::<_, bool>("SELECT status='v_teku' FROM uvozi WHERE id=?")
+        sqlx::query_scalar::<_, bool>("SELECT status='v_teku' FROM uvozi WHERE id=$1")
             .bind(job.id)
             .fetch_one(pool)
             .await?,
@@ -387,14 +386,14 @@ pub async fn active(pool: &MySqlPool, job: &Job) -> Result<bool, StoreError> {
 }
 
 pub async fn save(
-    pool: &MySqlPool,
+    pool: &PgPool,
     job: &Job,
     to: NaiveDate,
     readings: &[Reading],
 ) -> Result<bool, StoreError> {
     let mut tx = pool.begin().await?;
     let active: bool =
-        sqlx::query_scalar("SELECT status='v_teku' FROM uvozi WHERE id=? FOR UPDATE")
+        sqlx::query_scalar("SELECT status='v_teku' FROM uvozi WHERE id=$1 FOR UPDATE")
             .bind(job.id)
             .fetch_one(&mut *tx)
             .await?;
@@ -408,11 +407,11 @@ pub async fn save(
         .map(|reading| reading.utc)
         .max();
     sqlx::query(
-        "UPDATE uvozi SET obdelano_do=?, stevilo_meritev=stevilo_meritev+?, \
-         last_reading_utc=COALESCE(GREATEST(last_reading_utc, ?), last_reading_utc, ?) WHERE id=?",
+        "UPDATE uvozi SET obdelano_do=$1, stevilo_meritev=stevilo_meritev+$2, \
+         last_reading_utc=COALESCE(GREATEST(last_reading_utc, $3), last_reading_utc, $4) WHERE id=$5",
     )
     .bind(to)
-    .bind(readings.len() as u32)
+    .bind(readings.len() as i64)
     .bind(last_reading)
     .bind(last_reading)
     .bind(job.id)
@@ -423,54 +422,33 @@ pub async fn save(
 }
 
 pub(super) async fn write_readings(
-    db: &mut MySqlConnection,
-    meter_id: u32,
+    db: &mut PgConnection,
+    meter_id: i64,
     readings: &[Reading],
 ) -> Result<(), StoreError> {
-    if readings.is_empty() {
-        return Ok(());
-    }
-    sqlx::query("UPDATE merilna_mesta SET measurements_revision=UUID_TO_BIN(UUID()) WHERE id=?")
-        .bind(meter_id)
-        .execute(&mut *db)
-        .await?;
-    for batch in readings.chunks(400) {
-        let mut query = QueryBuilder::<MySql>::new(
-            "INSERT INTO meritve (merilno_mesto_id, reading_type, cas_utc, cas_izvorni, vrednost, reading_qualities) ",
-        );
-        query.push_values(batch, |mut row, reading| {
-            row.push_bind(meter_id)
-                .push_bind(reading.register)
-                .push_bind(reading.utc)
-                .push_bind(&reading.original)
-                .push_bind(reading.value.to_plain_string())
-                .push_bind(Json(&reading.qualities));
-        });
-        query.push(
-            " AS incoming ON DUPLICATE KEY UPDATE cas_izvorni=incoming.cas_izvorni, \
-             vrednost=incoming.vrednost, reading_qualities=incoming.reading_qualities, uvozeno=CURRENT_TIMESTAMP",
-        );
-        query.build().execute(&mut *db).await?;
-    }
-    Ok(())
+    crate::infrastructure::measurement_store::write(db, meter_id, readings).await.map_err(|error| {
+        tracing::warn!(%error, "Meritev ni mogoče zapisati v InfluxDB.");
+        StoreError::Unavailable
+    })
+
 }
 
 pub async fn finish(
-    pool: &MySqlPool,
+    pool: &PgPool,
     job: &Job,
     outcome: Result<(), JobError>,
 ) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
-    sqlx::query_scalar::<_, u32>(
-        "SELECT meter_id FROM moj_elektro_connections WHERE meter_id=? FOR UPDATE",
+    sqlx::query_scalar::<_, i64>(
+        "SELECT meter_id FROM moj_elektro_connections WHERE meter_id=$1 FOR UPDATE",
     )
     .bind(job.meter_id)
     .fetch_one(&mut *tx)
     .await?;
     let message = outcome.as_ref().err().map(JobError::message);
     let changed = sqlx::query(
-        "UPDATE uvozi SET status=CASE WHEN ? IS NOT NULL THEN 'napaka' WHEN stevilo_meritev=0 THEN 'prazno' ELSE 'uspesen' END, \
-         konec=UTC_TIMESTAMP(), napaka=? WHERE id=? AND status='v_teku'",
+        "UPDATE uvozi SET status=CASE WHEN $1::text IS NOT NULL THEN 'napaka' WHEN stevilo_meritev=0 THEN 'prazno' ELSE 'uspesen' END, \
+         konec=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), napaka=$2 WHERE id=$3 AND status='v_teku'",
     ).bind(message).bind(message).bind(job.id).execute(&mut *tx).await?.rows_affected();
     if changed == 1 {
         if outcome.is_ok() {
@@ -479,8 +457,8 @@ pub async fn finish(
             } else {
                 86400
             };
-            sqlx::query("UPDATE moj_elektro_connections SET last_success_at=UTC_TIMESTAMP(), \
-                next_refresh_at=IF(next_refresh_at IS NULL,NULL,UTC_TIMESTAMP()+INTERVAL ? SECOND) WHERE meter_id=?")
+            sqlx::query("UPDATE moj_elektro_connections SET last_success_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), \
+                next_refresh_at=CASE WHEN next_refresh_at IS NULL THEN NULL ELSE (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')+($1::bigint * INTERVAL '1 second') END WHERE meter_id=$2")
                 .bind(refresh_after_seconds).bind(job.meter_id).execute(&mut *tx).await?;
         } else if job.scheduled {
             let retry = match outcome {
@@ -488,14 +466,14 @@ pub async fn finish(
                     seconds.max(60) as i64
                 }
                 Err(JobError::Provider(ProviderError::InvalidToken | ProviderError::Forbidden)) => {
-                    sqlx::query("UPDATE moj_elektro_connections SET encrypted_token=NULL, next_refresh_at=NULL WHERE meter_id=?")
+                    sqlx::query("UPDATE moj_elektro_connections SET encrypted_token=NULL, next_refresh_at=NULL WHERE meter_id=$1")
                         .bind(job.meter_id).execute(&mut *tx).await?;
                     tx.commit().await?;
                     return Ok(());
                 }
                 _ => 3600,
             };
-            sqlx::query("UPDATE moj_elektro_connections SET next_refresh_at=UTC_TIMESTAMP()+INTERVAL ? SECOND WHERE meter_id=?")
+            sqlx::query("UPDATE moj_elektro_connections SET next_refresh_at=(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')+($1::bigint * INTERVAL '1 second') WHERE meter_id=$2")
                 .bind(retry).bind(job.meter_id).execute(&mut *tx).await?;
         }
     }
@@ -532,7 +510,7 @@ impl JobError {
     }
 }
 
-pub async fn run(pool: &MySqlPool, provider: &Provider, job: &Job) -> Result<(), JobError> {
+pub async fn run(pool: &PgPool, provider: &Provider, job: &Job) -> Result<(), JobError> {
     let mut from = job.from;
     while from <= job.to {
         if !active(pool, job).await.map_err(|_| JobError::Storage)? {
@@ -557,7 +535,7 @@ pub async fn run(pool: &MySqlPool, provider: &Provider, job: &Job) -> Result<(),
 }
 
 async fn read_chunk(
-    pool: &MySqlPool,
+    pool: &PgPool,
     provider: &Provider,
     job: &Job,
     from: NaiveDate,

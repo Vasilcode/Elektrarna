@@ -47,7 +47,7 @@ async fn main() -> std::io::Result<()> {
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
 
     let pool = db::connect(&config).await.map_err(|_| {
-        std::io::Error::other("Povezava z MySQL ni uspela. Preveri Docker in DATABASE_URL.")
+        std::io::Error::other("Povezava z PostgreSQL ni uspela. Preveri Docker in DATABASE_URL.")
     })?;
 
     migrations::run(&pool)
@@ -58,6 +58,8 @@ async fn main() -> std::io::Result<()> {
         return Ok(());
     }
 
+    infrastructure::measurement_store::configure().map_err(std::io::Error::other)?;
+    infrastructure::measurement_store::check().await.map_err(std::io::Error::other)?;
     let session_auth = auth::build(&config, pool.clone())
         .await
         .map_err(std::io::Error::other)?;
@@ -76,7 +78,7 @@ async fn main() -> std::io::Result<()> {
 
 fn application(
     config: &Config,
-    pool: sqlx::MySqlPool,
+    pool: sqlx::PgPool,
     session_auth: auth::SessionAuth,
     imports: moj_elektro::MojElektro,
 ) -> std::io::Result<Router> {

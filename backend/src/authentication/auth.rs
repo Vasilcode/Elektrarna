@@ -15,7 +15,7 @@ use better_auth::{
     prelude::{AuthRequest, HttpMethod},
     seaorm::{DatabaseConnection, SeaOrmStore},
 };
-use sqlx::MySqlPool;
+use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
 use super::auth_schema::BesolarAuthSchema;
@@ -24,7 +24,7 @@ use crate::{infrastructure::config::Config, measurement_api::models::ErrorRespon
 
 pub type SessionAuth = Arc<BetterAuth<BesolarAuthSchema>>;
 
-pub async fn build(config: &Config, pool: MySqlPool) -> Result<SessionAuth, String> {
+pub async fn build(config: &Config, pool: PgPool) -> Result<SessionAuth, String> {
     let mut settings = AuthConfig::new(config.auth_secret.clone())
         .base_url(config.auth_base_url.as_str())
         .trusted_origins(config.auth_trusted_origins.clone())

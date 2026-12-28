@@ -36,6 +36,9 @@ storage() {
     operator=$(compose exec -T influxdb influxdb3 create token --admin --format json | jq -er .token)
     printf 'INFLUX_PILOT_TOKEN=%s\n' "$operator" >> backend/.env.storage
   fi
+  if ! grep -q '^INFLUX_TOKEN=' backend/.env.storage; then
+    printf 'INFLUX_TOKEN=%s\n' "$operator" >> backend/.env.storage
+  fi
   databases=$(compose exec -T -e INFLUXDB3_AUTH_TOKEN="$operator" influxdb influxdb3 show databases --format json)
   for database in elektrarna_pilot elektrarna_measurements; do
     if ! printf '%s\n' "$databases" |
@@ -80,7 +83,7 @@ case "${1:-help}" in
   stop) compose stop ;;
   status) compose ps ;;
   logs) compose logs --tail 100 -f "${2:-backend}" ;;
-  audit) compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -u root --database="$MYSQL_DATABASE" --batch --skip-column-names --raw' < backend/audit/measurements.sql ;;
+  audit) compose exec -T postgres psql -X -U elektrarna -d elektrarna -c 'SELECT meter_id, register, first_time, last_time FROM measurement_ranges ORDER BY meter_id, register' ;;
   migrate) compose run --rm --no-deps backend cargo run --locked -- migrate ;;
   pdf) shift; compose exec -T backend ironpress "$@" ;;
   *)

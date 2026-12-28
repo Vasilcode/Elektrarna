@@ -7,7 +7,7 @@ pub struct HealthResponse {
 
 #[derive(Serialize)]
 pub struct Meter {
-    pub id: u32,
+    pub id: i64,
     pub name: String,
 }
 

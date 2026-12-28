@@ -1,5 +1,5 @@
 pub(crate) mod file_import;
-mod provider;
+pub(crate) mod provider;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -19,7 +19,7 @@ use chrono::{Datelike, Days, NaiveDate, Utc};
 use chrono_tz::Europe::Ljubljana;
 use provider::{Provider, ProviderError};
 use serde::{Deserialize, Serialize};
-use sqlx::MySqlPool;
+use sqlx::PgPool;
 use store::{Job, JobError, Overview, StoreError};
 use token::TokenKey;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -28,14 +28,14 @@ use crate::measurement_api::access::{ApiError, Viewer, error};
 
 #[derive(Clone)]
 pub struct MojElektro {
-    pool: MySqlPool,
+    pool: PgPool,
     provider: Provider,
     key: Option<TokenKey>,
     slots: Arc<Semaphore>,
 }
 
 impl MojElektro {
-    pub fn from_env(pool: MySqlPool) -> Result<Self, String> {
+    pub fn from_env(pool: PgPool) -> Result<Self, String> {
         Ok(Self {
             pool,
             provider: Provider::from_env()?,
@@ -181,7 +181,7 @@ struct Connect {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Started {
-    meter_id: u32,
+    meter_id: i64,
 }
 
 async fn connect(
@@ -227,7 +227,7 @@ async fn connect(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Import {
-    meter_id: u32,
+    meter_id: i64,
     from: String,
     to: String,
     token: Option<String>,
@@ -292,7 +292,7 @@ fn range(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MeterInput {
-    meter_id: u32,
+    meter_id: i64,
 }
 
 async fn cancel(
@@ -314,7 +314,7 @@ async fn disconnect(
 async fn change_connection(
     service: &MojElektro,
     viewer: &Viewer,
-    meter_id: u32,
+    meter_id: i64,
     disconnect: bool,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     store::stop(&service.pool, viewer.require_user()?, meter_id, disconnect)

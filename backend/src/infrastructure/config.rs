@@ -1,6 +1,6 @@
 use std::{env, net::IpAddr, str::FromStr};
 
-use sqlx::mysql::MySqlConnectOptions;
+use sqlx::postgres::PgConnectOptions;
 
 use crate::authentication::integrity::SigningKey;
 
@@ -12,7 +12,7 @@ pub struct Config {
     pub auth_max_concurrent: usize,
     pub google: Option<GoogleCredentials>,
     pub api_hmac_key: SigningKey,
-    pub database_options: MySqlConnectOptions,
+    pub database_options: PgConnectOptions,
     pub db_max_connections: u32,
     pub db_acquire_timeout_secs: u64,
     pub backend_host: IpAddr,
@@ -37,15 +37,15 @@ impl Config {
         if database_url.trim().is_empty() {
             return Err(String::from("DATABASE_URL ne sme biti prazen."));
         }
-        if !database_url.starts_with("mysql://") {
+        if !database_url.starts_with("postgres://") {
             return Err(String::from(
-                "DATABASE_URL mora uporabljati shemo mysql://.",
+                "DATABASE_URL mora uporabljati shemo postgres://.",
             ));
         }
 
         let database_options = database_url
-            .parse::<MySqlConnectOptions>()
-            .map_err(|_| String::from("DATABASE_URL ni veljaven naslov MySQL baze."))?;
+            .parse::<PgConnectOptions>()
+            .map_err(|_| String::from("DATABASE_URL ni veljaven naslov PostgreSQL baze."))?;
         match database_options.get_database() {
             Some(name) if !name.trim().is_empty() => {}
             _ => return Err(String::from("DATABASE_URL mora vsebovati ime baze.")),
@@ -204,7 +204,7 @@ mod tests {
         })
     }
 
-    const TEST_URL: &str = "mysql://test:test@127.0.0.1/test";
+    const TEST_URL: &str = "postgres://test:test@127.0.0.1/test";
 
     #[test]
     fn missing_optional_values_use_local_defaults() {
@@ -262,8 +262,7 @@ mod tests {
             "",
             "   ",
             "not-a-url",
-            "postgres://localhost/test",
-            "mysql://localhost",
+            "postgres://localhost",
         ] {
             assert!(config(&[("DATABASE_URL", url)]).is_err());
         }
